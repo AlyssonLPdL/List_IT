@@ -946,8 +946,8 @@ def fetch_anime_image_url(query):
             }
         }
     """
-    clean_query = query.strip()
-    clean_query = re.sub(r'[\x00-\x1f]', '', clean_query)
+    clean_query = query.strip().replace('-', ' ').replace('_', ' ')
+    clean_query = re.sub(r'[^\w\s]', '', clean_query)
     variables = {'search': clean_query}
     try:
         print_info(f"Buscando imagem do anime: '{clean_query}'")
@@ -974,128 +974,6 @@ def fetch_anime_image_url(query):
             print_error(f"Erro na busca de imagem: HTTP {response.status_code}")
     except Exception as e:
         print_error(f"Exceção na busca de imagem: {e}")
-    return 'https://via.placeholder.com/300x450.png?text=Sem+Capa'
-
-@app.route('/search_images', methods=['GET'])
-def search_images():
-    """Retorna até 5 imagens para o título pesquisado."""
-    query = request.args.get('q', '').strip()
-    content_type = request.args.get('type', 'anime').lower()
-    
-    if not query:
-        return jsonify({'error': 'Query parameter is required'}), 400
-    
-    url = "https://graphql.anilist.co"
-    media_type = "ANIME" if content_type == 'anime' else "MANGA"
-    
-    graphql_query = """
-        query($search: String) {
-            Page(page: 1, perPage: 5) {
-                media(search: $search, type: %s) {
-                    title { romaji english }
-                    coverImage { large }
-                }
-            }
-        }
-    """ % media_type
-    
-    clean_query = query.strip().replace('-', ' ').replace('_', ' ')
-    clean_query = re.sub(r'[^\w\s]', '', clean_query)
-    variables = {'search': clean_query}
-    
-    try:
-        headers = {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'User-Agent': 'List_IT/1.0 (+https://github.com)'
-        }
-        response = requests.post(
-            url,
-            json={'query': graphql_query, 'variables': variables},
-            headers=headers,
-            timeout=10
-        )
-        
-        if response.status_code == 200:
-            data = response.json()
-            media_list = data['data']['Page']['media']
-            
-            if media_list:
-                # Extrai todas as URLs de imagem
-                image_urls = []
-                for media in media_list:
-                    img_url = media['coverImage']['large'].strip()
-                    if img_url and img_url not in image_urls:
-                        image_urls.append(img_url)
-                
-                return jsonify({
-                    'image_urls': image_urls,
-                    'total': len(image_urls),
-                    'query': query
-                })
-            else:
-                return jsonify({
-                    'image_urls': [],
-                    'total': 0,
-                    'query': query,
-                    'message': 'Nenhum resultado encontrado'
-                })
-        else:
-            return jsonify({
-                'image_urls': [],
-                'total': 0,
-                'query': query,
-                'error': f'Erro na API: {response.status_code}'
-            }), 500
-            
-    except Exception as e:
-        return jsonify({
-            'image_urls': [],
-            'total': 0,
-            'query': query,
-            'error': str(e)
-        }), 500
-
-def fetch_manga_image_url(query):
-    url = "https://graphql.anilist.co"
-    query_graphql = """
-        query($search: String) {
-            Page(page: 1, perPage: 5) {
-                media(search: $search, type: MANGA) {
-                    title { romaji english }
-                    coverImage { large }
-                }
-            }
-        }
-    """
-    clean_query = query.strip()
-    clean_query = re.sub(r'[\x00-\x1f]', '', clean_query)
-    variables = {'search': clean_query}
-    try:
-        print(f"[MANGASEARCH] Buscando imagem para (mangá): '{clean_query}'")
-        headers = {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'User-Agent': 'List_IT/1.0 (+https://github.com)'
-        }
-        response = requests.post(url, json={'query': query_graphql, 'variables': variables}, headers=headers, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            media = data['data']['Page']['media']
-            if media:
-                last_index = index_tracker_manga.get(clean_query, -1)
-                chosen_index = (last_index + 1) % len(media)
-                index_tracker_manga[clean_query] = chosen_index
-                image_url = media[chosen_index]['coverImage']['large'].strip()
-                return image_url
-            else:
-                print(f"[MANGASEARCH] Nenhum mangá encontrado para: '{clean_query}'")
-        elif response.status_code == 403:
-            print(f"[MANGASEARCH] 403 Forbidden.")
-        else:
-            print(f"[MANGASEARCH] Erro: {response.status_code}")
-    except Exception as e:
-        print(f"[MANGASEARCH] Exceção: {e}")
     return 'https://via.placeholder.com/300x450.png?text=Sem+Capa'
 
 @app.route('/search_images', methods=['GET'])
@@ -1182,6 +1060,62 @@ def search_images():
             'results': [], 'image_urls': [], 'total': 0,
             'query': query, 'error': str(e)
         }), 500
+
+def fetch_manga_image_url(query):
+    url = "https://graphql.anilist.co"
+    query_graphql = """
+        query($search: String) {
+            Page(page: 1, perPage: 5) {
+                media(search: $search, type: MANGA) {
+                    title { romaji english }
+                    coverImage { large }
+                }
+            }
+        }
+    """
+    clean_query = query.strip().replace('-', ' ').replace('_', ' ')
+    clean_query = re.sub(r'[^\w\s]', '', clean_query)
+    variables = {'search': clean_query}
+    try:
+        print(f"[MANGASEARCH] Buscando imagem para (mangá): '{clean_query}'")
+        headers = {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'List_IT/1.0 (+https://github.com)'
+        }
+        response = requests.post(url, json={'query': query_graphql, 'variables': variables}, headers=headers, timeout=10)
+        if response.status_code == 200:
+            data = response.json()
+            media = data['data']['Page']['media']
+            if media:
+                last_index = index_tracker_manga.get(clean_query, -1)
+                chosen_index = (last_index + 1) % len(media)
+                index_tracker_manga[clean_query] = chosen_index
+                image_url = media[chosen_index]['coverImage']['large'].strip()
+                return image_url
+            else:
+                print(f"[MANGASEARCH] Nenhum mangá encontrado para: '{clean_query}'")
+        elif response.status_code == 403:
+            print(f"[MANGASEARCH] 403 Forbidden.")
+        else:
+            print(f"[MANGASEARCH] Erro: {response.status_code}")
+    except Exception as e:
+        print(f"[MANGASEARCH] Exceção: {e}")
+    return 'https://via.placeholder.com/300x450.png?text=Sem+Capa'
+
+@app.route('/search_image', methods=['GET'])
+def search_image():
+    query = request.args.get('q', '').strip()
+    content_type = request.args.get('type', 'anime').lower()
+    if not query:
+        return jsonify({'error': 'Query parameter is required'}), 400
+    if content_type == 'anime':
+        image_url = fetch_anime_image_url(query)
+    elif content_type == 'manga':
+        image_url = fetch_manga_image_url(query)
+    else:
+        return jsonify({'error': 'Invalid content type. Use "anime" or "manga".'}), 400
+    return jsonify({'image_url': image_url})
 
 @app.route("/linhas/<int:linha_id>/imagem", methods=["PUT"])
 def update_linha_imagem(linha_id):
@@ -1485,25 +1419,14 @@ def add_linha():
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO linhas (
-            lista_id, nome, tags, conteudo, status, episodio, opiniao,
-            last_highlight, imagem_url, sinopse, sinonimos
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        data["lista_id"], data["nome"], data.get("tags", ""), data["conteudo"],
-        data["status"], data.get("episodio"), data["opiniao"], now,
-        data.get("imagem_url", ""),
-        data.get("sinopse", ""),
-        json.dumps(data.get("sinonimos", []), ensure_ascii=False)
-    ))
+        INSERT INTO linhas (lista_id, nome, tags, conteudo, status, episodio, opiniao, last_highlight)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (data["lista_id"], data["nome"], data["tags"], data["conteudo"], data["status"], data["episodio"], data["opiniao"], now))
     conn.commit()
     linha_id = cursor.lastrowid
     conn.close()
     safe_git_commit(f"Adicionando Linha: {data['nome']} id: {linha_id}")
-    return jsonify({
-        "id": linha_id, "lista_id": data["lista_id"],
-        "nome": data["nome"], "last_highlight": now
-    })
+    return jsonify({"id": linha_id, "lista_id": data["lista_id"], "nome": data["nome"], "last_highlight": now})
 
 @app.route("/linhas/<int:linha_id>", methods=["PUT"])
 def update_linha(linha_id):
