@@ -946,8 +946,8 @@ def fetch_anime_image_url(query):
             }
         }
     """
-    clean_query = query.strip().replace('-', ' ').replace('_', ' ')
-    clean_query = re.sub(r'[^\w\s]', '', clean_query)
+    clean_query = query.strip()
+    clean_query = re.sub(r'[\x00-\x1f]', '', clean_query)
     variables = {'search': clean_query}
     try:
         print_info(f"Buscando imagem do anime: '{clean_query}'")
@@ -1068,8 +1068,8 @@ def fetch_manga_image_url(query):
             }
         }
     """
-    clean_query = query.strip().replace('-', ' ').replace('_', ' ')
-    clean_query = re.sub(r'[^\w\s]', '', clean_query)
+    clean_query = query.strip()
+    clean_query = re.sub(r'[\x00-\x1f]', '', clean_query)
     variables = {'search': clean_query}
     try:
         print(f"[MANGASEARCH] Buscando imagem para (mangá): '{clean_query}'")
@@ -1098,19 +1098,90 @@ def fetch_manga_image_url(query):
         print(f"[MANGASEARCH] Exceção: {e}")
     return 'https://via.placeholder.com/300x450.png?text=Sem+Capa'
 
-@app.route('/search_image', methods=['GET'])
-def search_image():
+@app.route('/search_images', methods=['GET'])
+def search_images():
+    """
+    Retorna resultados ricos da AniList (até 20) para seleção no modal.
+    Mantém compatibilidade com o formato antigo (image_urls) para não
+    quebrar chamadas existentes.
+    """
     query = request.args.get('q', '').strip()
     content_type = request.args.get('type', 'anime').lower()
+
     if not query:
         return jsonify({'error': 'Query parameter is required'}), 400
-    if content_type == 'anime':
-        image_url = fetch_anime_image_url(query)
-    elif content_type == 'manga':
-        image_url = fetch_manga_image_url(query)
-    else:
-        return jsonify({'error': 'Invalid content type. Use "anime" or "manga".'}), 400
-    return jsonify({'image_url': image_url})
+
+    media_type = "ANIME" if content_type == 'anime' else "MANGA"
+
+    graphql_query = """
+        query($search: String) {
+            Page(page: 1, perPage: 20) {
+                media(search: $search, type: %s) {
+                    id
+                    title { romaji english native }
+                    coverImage { large }
+                    description(asHtml: false)
+                    synonyms
+                    format
+                }
+            }
+        }
+    """ % media_type
+
+    # NÃO limpa pontuação — a AniList lida bem com apóstrofos, "?" etc.
+    variables = {'search': query}
+
+    try:
+        headers = {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'List_IT/1.0 (+https://github.com)'
+        }
+        response = requests.post(
+            url_graphql := "https://graphql.anilist.co",
+            json={'query': graphql_query, 'variables': variables},
+            headers=headers,
+            timeout=15
+        )
+
+        if response.status_code != 200:
+            return jsonify({
+                'results': [], 'image_urls': [], 'total': 0,
+                'query': query, 'error': f'API {response.status_code}'
+            }), 500
+
+        media_list = response.json()['data']['Page']['media'] or []
+
+        results = []
+        seen = set()
+        for m in media_list:
+            img = (m.get('coverImage') or {}).get('large') or ''
+            if not img or img in seen:
+                continue
+            seen.add(img)
+            results.append({
+                'id':            m['id'],
+                'title_romaji':  (m['title'] or {}).get('romaji')  or '',
+                'title_english': (m['title'] or {}).get('english') or '',
+                'title_native':  (m['title'] or {}).get('native')  or '',
+                'image_url':     img,
+                'description':   m.get('description') or '',
+                'synonyms':      m.get('synonyms') or [],
+                'format':        m.get('format') or '',
+            })
+
+        return jsonify({
+            'results':    results,
+            'image_urls': [r['image_url'] for r in results],  # compat legado
+            'total':      len(results),
+            'query':      query
+        })
+
+    except Exception as e:
+        return jsonify({
+            'results': [], 'image_urls': [], 'total': 0,
+            'query': query, 'error': str(e)
+        }), 500
 
 @app.route("/linhas/<int:linha_id>/imagem", methods=["PUT"])
 def update_linha_imagem(linha_id):
@@ -1414,14 +1485,25 @@ def add_linha():
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO linhas (lista_id, nome, tags, conteudo, status, episodio, opiniao, last_highlight)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (data["lista_id"], data["nome"], data["tags"], data["conteudo"], data["status"], data["episodio"], data["opiniao"], now))
+        INSERT INTO linhas (
+            lista_id, nome, tags, conteudo, status, episodio, opiniao,
+            last_highlight, imagem_url, sinopse, sinonimos
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        data["lista_id"], data["nome"], data.get("tags", ""), data["conteudo"],
+        data["status"], data.get("episodio"), data["opiniao"], now,
+        data.get("imagem_url", ""),
+        data.get("sinopse", ""),
+        json.dumps(data.get("sinonimos", []), ensure_ascii=False)
+    ))
     conn.commit()
     linha_id = cursor.lastrowid
     conn.close()
     safe_git_commit(f"Adicionando Linha: {data['nome']} id: {linha_id}")
-    return jsonify({"id": linha_id, "lista_id": data["lista_id"], "nome": data["nome"], "last_highlight": now})
+    return jsonify({
+        "id": linha_id, "lista_id": data["lista_id"],
+        "nome": data["nome"], "last_highlight": now
+    })
 
 @app.route("/linhas/<int:linha_id>", methods=["PUT"])
 def update_linha(linha_id):

@@ -544,7 +544,7 @@ async function showListDetails(lista) {
         lineModal.classList.remove('hidden');
         lineModal.classList.add('show');
         initResizeObserver();
-        // Adicione esta linha:
+        setupAddFormSearch();
         setTimeout(() => {
             showAllTags();
             setupTagsSearch();
@@ -1636,6 +1636,231 @@ async function createNewLine() {
         console.error('Erro:', error);
     }
 }
+
+// ============================================================================
+// NOVA FEATURE: Busca na AniList + modal de seleção antes de salvar
+// ============================================================================
+
+/**
+ * Abre o modal de resultados da AniList e resolve com o item escolhido
+ * (ou null se o usuário cancelar).
+ */
+async function showMediaSelectionModal(query, contentType) {
+    return new Promise(async (resolve) => {
+        // ---- 1) Buscar ----
+        let results = [];
+        try {
+            const resp = await fetch(
+                `/search_images?q=${encodeURIComponent(query)}&type=${encodeURIComponent(contentType)}`
+            );
+            const data = await resp.json();
+            results = data.results || [];
+        } catch (e) {
+            console.error('[search] erro:', e);
+            alert('Erro ao buscar na AniList. Veja o console.');
+            resolve(null);
+            return;
+        }
+
+        if (results.length === 0) {
+            alert(`Nenhum resultado para "${query}" (${contentType}).\nTente outro termo.`);
+            resolve(null);
+            return;
+        }
+
+        // ---- 2) Montar modal ----
+        const modal = document.createElement('div');
+        modal.className = 'media-select-modal';
+        modal.innerHTML = `
+            <div class="media-select-overlay"></div>
+            <div class="media-select-dialog">
+                <header class="media-select-header">
+                    <div>
+                        <h3><i class="fas fa-search"></i> Escolha um resultado</h3>
+                        <p>${results.length} resultado(s) para <strong>"${query}"</strong> — tipo <strong>${contentType}</strong></p>
+                    </div>
+                    <button type="button" class="media-select-close" title="Fechar">✕</button>
+                </header>
+                <div class="media-select-grid">
+                    ${results.map((r, i) => `
+                        <button type="button" class="media-select-card" data-index="${i}">
+                            <div class="media-select-cover">
+                                <img src="${r.image_url}" alt="${r.title_romaji || 'Sem título'}" loading="lazy">
+                            </div>
+                            <div class="media-select-info">
+                                <strong class="media-select-title">${r.title_romaji || r.title_english || '(sem título)'}</strong>
+                                ${r.title_english && r.title_english !== r.title_romaji
+                                    ? `<span class="media-select-sub">${r.title_english}</span>` : ''}
+                                ${r.format ? `<span class="media-select-format">${r.format}</span>` : ''}
+                            </div>
+                        </button>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        // ---- 3) Fechar / selecionar ----
+        const close = (result) => {
+            modal.remove();
+            resolve(result);
+        };
+        modal.querySelector('.media-select-close').addEventListener('click', () => close(null));
+        modal.querySelector('.media-select-overlay').addEventListener('click', () => close(null));
+
+        modal.querySelectorAll('.media-select-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const idx = parseInt(card.dataset.index, 10);
+                close(results[idx]);
+            });
+        });
+    });
+}
+
+/**
+ * Injeta o botão "Buscar" e o preview na modal de adicionar item.
+ * Roda uma única vez.
+ */
+function setupAddFormSearch() {
+    if (window.__addFormSearchSetup) return;
+
+    const nameField = lineForm.querySelector(
+        '#nome, #line-nome, [name="nome"], input[name="nome"]'
+    );
+    if (!nameField) {
+        console.warn('[addFormSearch] campo de nome não encontrado');
+        return;
+    }
+
+    window.__addFormSearchSetup = true;
+
+    // ---- Botão Buscar ----
+    const searchBtn = document.createElement('button');
+    searchBtn.type = 'button';
+    searchBtn.className = 'btn btn-search-anilist';
+    searchBtn.innerHTML = '<i class="fas fa-search"></i> Buscar na AniList';
+    searchBtn.style.marginLeft = '8px';
+    nameField.parentNode.insertBefore(searchBtn, nameField.nextSibling);
+
+    // ---- Preview da seleção ----
+    const preview = document.createElement('div');
+    preview.id = 'selected-media-preview';
+    preview.className = 'selected-media-preview hidden';
+    preview.innerHTML = `
+        <img id="selected-media-img" src="" alt="">
+        <div class="selected-media-info">
+            <strong id="selected-media-title"></strong>
+            <small id="selected-media-sub"></small>
+        </div>
+        <button type="button" id="clear-selected-media" title="Remover seleção">✕</button>
+    `;
+    nameField.parentNode.insertBefore(preview, searchBtn.nextSibling);
+
+    // ---- Hidden input que carrega imagem_url no submit ----
+    const hiddenImg = document.createElement('input');
+    hiddenImg.type = 'hidden';
+    hiddenImg.id = 'selected-imagem-url';
+    hiddenImg.name = 'imagem_url';
+    hiddenImg.value = '';
+    lineForm.appendChild(hiddenImg);
+
+    const hiddenSin = document.createElement('input');
+    hiddenSin.type = 'hidden';
+    hiddenSin.name = 'sinonimos';
+    hiddenSin.value = '[]';
+    lineForm.appendChild(hiddenSin);
+
+    const hiddenSip = document.createElement('input');
+    hiddenSip.type = 'hidden';
+    hiddenSip.name = 'sinopse';
+    hiddenSip.value = '';
+    lineForm.appendChild(hiddenSip);
+
+    // ---- Limpar ----
+    document.getElementById('clear-selected-media').addEventListener('click', () => {
+        state.selectedMedia = null;
+        hiddenImg.value = '';
+        hiddenSin.value = '[]';
+        hiddenSip.value = '';
+        preview.classList.add('hidden');
+    });
+
+    // ---- Abrir modal de busca ----
+    searchBtn.addEventListener('click', async () => {
+        const q = nameField.value.trim();
+        if (!q) {
+            alert('Digite um nome primeiro.');
+            nameField.focus();
+            return;
+        }
+
+        // Detecta tipo do conteúdo
+        const conteudoField = lineForm.querySelector(
+            '#conteudo, [name="conteudo"], select[name="conteudo"]'
+        );
+        let tipo = (conteudoField?.value || 'anime').toLowerCase();
+        // Normaliza: Filme cai em anime
+        if (tipo === 'filme') tipo = 'anime';
+
+        const picked = await showMediaSelectionModal(q, tipo);
+        if (!picked) return;
+
+        // Persiste seleção
+        state.selectedMedia = picked;
+        hiddenImg.value = picked.image_url;
+        hiddenSin.value = JSON.stringify(picked.synonyms || []);
+        hiddenSip.value = picked.description || '';
+
+        // Mostra preview
+        document.getElementById('selected-media-img').src = picked.image_url;
+        document.getElementById('selected-media-title').textContent =
+            picked.title_romaji || picked.title_english || '(sem título)';
+        document.getElementById('selected-media-sub').textContent =
+            picked.title_english && picked.title_english !== picked.title_romaji
+                ? picked.title_english : '';
+        preview.classList.remove('hidden');
+
+        console.log('✅ Selecionado:', picked.title_romaji, '→', picked.image_url);
+    });
+}
+
+// ============================================================================
+// CSS injetado (para não depender do seu CSS global)
+// ============================================================================
+(function injectMediaSelectCSS() {
+    if (document.getElementById('media-select-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'media-select-styles';
+    st.textContent = `
+    .media-select-modal { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; }
+    .media-select-overlay { position: absolute; inset: 0; background: rgba(0,0,0,.72); backdrop-filter: blur(4px); }
+    .media-select-dialog { position: relative; width: min(1000px, 94vw); max-height: 88vh; background: #141821; border: 1px solid #2a3140; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.6); }
+    .media-select-header { padding: 16px 20px; border-bottom: 1px solid #2a3140; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .media-select-header h3 { margin: 0 0 4px; font-size: 1.05rem; color: #e6ebf5; }
+    .media-select-header p { margin: 0; font-size: .85rem; color: #8a93a6; }
+    .media-select-close { background: transparent; border: 1px solid #2a3140; color: #e6ebf5; border-radius: 8px; width: 32px; height: 32px; cursor: pointer; }
+    .media-select-close:hover { background: #2a3140; }
+    .media-select-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; padding: 18px; overflow-y: auto; }
+    .media-select-card { background: #1a1f2b; border: 1px solid #2a3140; border-radius: 10px; padding: 0; overflow: hidden; cursor: pointer; text-align: left; color: #e6ebf5; transition: .15s; display: flex; flex-direction: column; }
+    .media-select-card:hover { border-color: #6a8cff; transform: translateY(-2px); box-shadow: 0 8px 24px rgba(106,140,255,.25); }
+    .media-select-cover { aspect-ratio: 2/3; overflow: hidden; background: #0f1218; }
+    .media-select-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .media-select-info { padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+    .media-select-title { font-size: .85rem; line-height: 1.2; }
+    .media-select-sub { font-size: .72rem; color: #8a93a6; }
+    .media-select-format { font-size: .68rem; color: #6a8cff; text-transform: uppercase; letter-spacing: .04em; margin-top: 4px; }
+
+    .selected-media-preview { margin-top: 10px; display: flex; align-items: center; gap: 10px; padding: 8px; background: #1a1f2b; border: 1px solid #2a3140; border-radius: 10px; }
+    .selected-media-preview.hidden { display: none; }
+    .selected-media-preview img { width: 48px; height: 64px; object-fit: cover; border-radius: 6px; }
+    .selected-media-info { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+    .selected-media-info strong { font-size: .85rem; color: #e6ebf5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .selected-media-info small { font-size: .72rem; color: #8a93a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #clear-selected-media { background: transparent; border: 1px solid #2a3140; color: #8a93a6; border-radius: 6px; width: 28px; height: 28px; cursor: pointer; }
+    #clear-selected-media:hover { color: #ff6b6b; border-color: #ff6b6b; }
+    `;
+    document.head.appendChild(st);
+})();
 
 // Excluir linha
 async function deleteLine(lineId) {
