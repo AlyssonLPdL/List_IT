@@ -1419,14 +1419,31 @@ def add_linha():
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO linhas (lista_id, nome, tags, conteudo, status, episodio, opiniao, last_highlight)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (data["lista_id"], data["nome"], data["tags"], data["conteudo"], data["status"], data["episodio"], data["opiniao"], now))
+        INSERT INTO linhas (
+            lista_id, nome, tags, conteudo, status, episodio, opiniao,
+            last_highlight, imagem_url, sinopse, sinonimos
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        data["lista_id"],
+        data["nome"],
+        data.get("tags", ""),
+        data["conteudo"],
+        data["status"],
+        data.get("episodio"),
+        data["opiniao"],
+        now,
+        data.get("imagem_url", ""),
+        data.get("sinopse", ""),
+        json.dumps(data.get("sinonimos", []), ensure_ascii=False)
+    ))
     conn.commit()
     linha_id = cursor.lastrowid
     conn.close()
     safe_git_commit(f"Adicionando Linha: {data['nome']} id: {linha_id}")
-    return jsonify({"id": linha_id, "lista_id": data["lista_id"], "nome": data["nome"], "last_highlight": now})
+    return jsonify({
+        "id": linha_id, "lista_id": data["lista_id"],
+        "nome": data["nome"], "last_highlight": now
+    })
 
 @app.route("/linhas/<int:linha_id>", methods=["PUT"])
 def update_linha(linha_id):

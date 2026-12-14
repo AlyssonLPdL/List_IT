@@ -1600,6 +1600,8 @@ async function updateLine(itemId) {
 
 // Criar uma nova linha
 async function createNewLine() {
+    const picked = state.selectedMedia;
+
     const newLine = {
         lista_id: state.currentList.id,
         nome: document.getElementById('line-name').value,
@@ -1607,7 +1609,11 @@ async function createNewLine() {
         conteudo: document.getElementById('line-content').value,
         status: document.getElementById('line-status').value,
         episodio: document.getElementById('line-episode').value,
-        opiniao: document.getElementById('line-opinion').value
+        opiniao: document.getElementById('line-opinion').value,
+        // ⭐ NOVOS: envia a seleção do modal
+        imagem_url: picked?.image_url || '',
+        sinopse:    picked?.description || '',
+        sinonimos:  picked?.synonyms || []
     };
 
     try {
@@ -1616,21 +1622,31 @@ async function createNewLine() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(newLine),
         });
-
         if (!response.ok) throw new Error('Erro ao salvar linha');
-
         const newItem = await response.json();
-        await corrigirItem({
-            id: newItem.id,
-            nome: newItem.nome,
-            conteudo: newLine.conteudo
-        });
 
+        // ⭐ Só faz auto-search se o usuário NÃO escolheu nada no modal
+        if (!picked) {
+            await corrigirItem({
+                id: newItem.id,
+                nome: newItem.nome,
+                conteudo: newLine.conteudo
+            });
+        }
+
+        // Reset
+        state.selectedMedia = null;
         state.formMode = 'add';
         lineForm.reset();
         state.selectedTags = [];
         updateSelectedTags();
         lineModal.classList.add('hidden');
+
+        // Esconde preview / limpa hidden
+        document.getElementById('selected-media-preview')?.classList.add('hidden');
+        const hImg = document.getElementById('selected-imagem-url');
+        if (hImg) hImg.value = '';
+
         showListDetails(state.currentList);
     } catch (error) {
         console.error('Erro:', error);
@@ -1724,25 +1740,32 @@ async function showMediaSelectionModal(query, contentType) {
 function setupAddFormSearch() {
     if (window.__addFormSearchSetup) return;
 
-    const nameField = lineForm.querySelector(
-        '#nome, #line-nome, [name="nome"], input[name="nome"]'
-    );
+    // ⚠️ CORRIGIDO: o input real é #line-name (não 'nome' nem 'line-nome')
+    const nameField = document.getElementById('line-name')
+                   || lineForm.querySelector('#nome, [name="nome"]');
+
     if (!nameField) {
-        console.warn('[addFormSearch] campo de nome não encontrado');
+        console.warn(
+            '[addFormSearch] #line-name não encontrado. Campos visíveis no form:',
+            [...lineForm.querySelectorAll('input, select, textarea')]
+                .map(el => el.id || el.name || el.type)
+        );
         return;
     }
 
     window.__addFormSearchSetup = true;
+    console.log('[addFormSearch] ✅ setup rodando, nameField =', nameField);
 
-    // ---- Botão Buscar ----
+    // ---------- Botão ----------
     const searchBtn = document.createElement('button');
     searchBtn.type = 'button';
+    searchBtn.id = 'search-anilist-btn';
     searchBtn.className = 'btn btn-search-anilist';
     searchBtn.innerHTML = '<i class="fas fa-search"></i> Buscar na AniList';
-    searchBtn.style.marginLeft = '8px';
+    searchBtn.style.cssText = 'margin-left:8px; padding:6px 12px; border-radius:8px; cursor:pointer;';
     nameField.parentNode.insertBefore(searchBtn, nameField.nextSibling);
 
-    // ---- Preview da seleção ----
+    // ---------- Preview ----------
     const preview = document.createElement('div');
     preview.id = 'selected-media-preview';
     preview.className = 'selected-media-preview hidden';
@@ -1756,7 +1779,7 @@ function setupAddFormSearch() {
     `;
     nameField.parentNode.insertBefore(preview, searchBtn.nextSibling);
 
-    // ---- Hidden input que carrega imagem_url no submit ----
+    // ---------- Hidden inputs ----------
     const hiddenImg = document.createElement('input');
     hiddenImg.type = 'hidden';
     hiddenImg.id = 'selected-imagem-url';
@@ -1776,7 +1799,7 @@ function setupAddFormSearch() {
     hiddenSip.value = '';
     lineForm.appendChild(hiddenSip);
 
-    // ---- Limpar ----
+    // ---------- Limpar ----------
     document.getElementById('clear-selected-media').addEventListener('click', () => {
         state.selectedMedia = null;
         hiddenImg.value = '';
@@ -1785,7 +1808,7 @@ function setupAddFormSearch() {
         preview.classList.add('hidden');
     });
 
-    // ---- Abrir modal de busca ----
+    // ---------- Abrir modal ----------
     searchBtn.addEventListener('click', async () => {
         const q = nameField.value.trim();
         if (!q) {
@@ -1794,24 +1817,22 @@ function setupAddFormSearch() {
             return;
         }
 
-        // Detecta tipo do conteúdo
-        const conteudoField = lineForm.querySelector(
-            '#conteudo, [name="conteudo"], select[name="conteudo"]'
-        );
+        // ⚠️ CORRIGIDO: o select real é #line-content
+        const conteudoField = document.getElementById('line-content')
+                           || lineForm.querySelector('[name="conteudo"]');
         let tipo = (conteudoField?.value || 'anime').toLowerCase();
-        // Normaliza: Filme cai em anime
         if (tipo === 'filme') tipo = 'anime';
+        if (!['anime', 'manga'].includes(tipo)) tipo = 'anime';
 
+        console.log('[search-anilist] buscando:', q, '→ tipo', tipo);
         const picked = await showMediaSelectionModal(q, tipo);
         if (!picked) return;
 
-        // Persiste seleção
         state.selectedMedia = picked;
         hiddenImg.value = picked.image_url;
         hiddenSin.value = JSON.stringify(picked.synonyms || []);
         hiddenSip.value = picked.description || '';
 
-        // Mostra preview
         document.getElementById('selected-media-img').src = picked.image_url;
         document.getElementById('selected-media-title').textContent =
             picked.title_romaji || picked.title_english || '(sem título)';
