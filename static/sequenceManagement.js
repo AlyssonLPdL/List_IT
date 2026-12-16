@@ -1,5 +1,7 @@
 // ---------------------------- GERENCIAMENTO DE SEQUÊNCIAS ----------------------------
+let sequenceRefreshSeq=0;
 async function refreshSequenceDisplay(itemId = null) {
+    const req=++sequenceRefreshSeq;
     const sequenceModal = document.getElementById('modal-sequence');
 
     if (!itemId) {
@@ -11,7 +13,9 @@ async function refreshSequenceDisplay(itemId = null) {
     try {
         // Buscar sequências associadas ao item
         const sequencesRes = await fetch(`/linhas/${itemId}/sequencias`);
-        const sequencesData = await sequencesRes.json();
+        const sequencesData = await sequencesRes.json().catch(()=>({}));
+        if (req !== sequenceRefreshSeq) return;
+        if (!sequencesRes.ok) throw new Error('Erro ao buscar sequência');
         const sequenceId = sequencesData.sequencias[0]?.id;
 
         if (!sequenceId) {
@@ -22,7 +26,10 @@ async function refreshSequenceDisplay(itemId = null) {
 
         // Buscar detalhes da sequência
         const response = await fetch(`/sequencias/${sequenceId}`);
-        const sequence = await response.json();
+        const sequence = await response.json().catch(()=>({}));
+        if (req !== sequenceRefreshSeq) return;
+        if (!response.ok) throw new Error('Erro ao carregar sequência');
+        sequence.itens = Array.isArray(sequence.itens) ? sequence.itens : [];
 
         // Atualizar HTML do modal
         sequenceModal.innerHTML = `
@@ -30,10 +37,10 @@ async function refreshSequenceDisplay(itemId = null) {
                 <div class="sequence-list" id="sequenceList">
                     ${sequence.itens.map(item => `
                         <div class="sequence-card">
-                            <div class="order">${item.ordem}</div>
+                            <div class="order">${escapeHtmlClient(item.ordem)}</div>
                             <button class="remove-sequence-item" data-id="${item.id}">&times;</button>
-                            <img src="${item.imagem_url}" alt="${item.nome}">
-                            <p class="sequence-text">${item.nome}</p>
+                            <img src="${escapeHtmlClient(/^https?:\/\//i.test(item.imagem_url||'') ? item.imagem_url : 'https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa')}" alt="">
+                            <p class="sequence-text">${escapeHtmlClient(item.nome)}</p>
                         </div>
                     `).join('')}
                 </div>
@@ -45,10 +52,12 @@ async function refreshSequenceDisplay(itemId = null) {
         // Adicionar event listeners
         document.querySelectorAll('.remove-sequence-item').forEach(btn => {
             btn.addEventListener('click', async (e) => {
-                await fetch(`/sequencias/${sequenceId}/itens/${e.target.dataset.id}`, {
-                    method: 'DELETE'
-                });
-                refreshSequenceDisplay(itemId);
+                e.stopPropagation(); if(btn.disabled)return; btn.disabled=true;
+                try {
+                    const res=await fetch(`/sequencias/${sequenceId}/itens/${btn.dataset.id}`, { method:'DELETE' });
+                    if(!res.ok) throw new Error('Erro ao remover da sequência');
+                    await refreshSequenceDisplay(itemId);
+                } catch(err){ alert(err.message); btn.disabled=false; }
             });
         });
 
@@ -69,7 +78,7 @@ async function refreshSequenceDisplay(itemId = null) {
             const item = sequence.itens[index];
             if (item) {
                 // dispara evento global (mantemos isso — é útil se você quiser desacoplar módulos)
-                const event = new CustomEvent('showItemDetails', { detail: { item, navList: sequence.itens } });
+                const event = new CustomEvent('showItemDetails', { detail: { item, navList: sequence.itens, navOptions:{source:'sequence',columns:1} } });
                 document.dispatchEvent(event);
             }
         });
@@ -88,7 +97,8 @@ async function showAddToSequenceModal(currentItem) {
     let sequenceId = null;
     try {
         const seqRes = await fetch(`/linhas/${currentItem.id}/sequencias`);
-        const seqData = await seqRes.json();
+        const seqData = await seqRes.json().catch(()=>({}));
+        if(!seqRes.ok) throw new Error('Erro ao buscar sequência');
         sequenceId = seqData.sequencias[0]?.id ?? null;
     } catch (err) {
         console.error('Erro ao buscar sequência do item:', err);
@@ -103,7 +113,8 @@ async function showAddToSequenceModal(currentItem) {
     let allItems = [];
     try {
         const response = await fetch(`/linhas/${currentItem.lista_id}`);
-        allItems = await response.json();
+        allItems = await response.json().catch(()=>[]);
+        if(!response.ok || !Array.isArray(allItems)) throw new Error('Erro ao carregar itens');
     } catch (err) {
         console.error('Erro ao carregar itens:', err);
         return;
@@ -215,15 +226,15 @@ async function showAddToSequenceModal(currentItem) {
                 try {
                     // Descobre a próxima ordem
                     const seqDetailRes = await fetch(`/sequencias/${sequenceId}`);
-                    const seqDetail = await seqDetailRes.json();
-                    const ordem = (seqDetail.itens?.length || 0) + 1;
-
-                    // Adiciona
-                    await fetch(`/sequencias/${sequenceId}/itens`, {
+                    const seqDetail = await seqDetailRes.json().catch(()=>({}));
+                    if(!seqDetailRes.ok) throw new Error('Erro ao carregar sequência');
+                    const ordem = Math.max(0, ...(seqDetail.itens||[]).map(i=>Number(i.ordem)||0)) + 1;
+                    const addRes = await fetch(`/sequencias/${sequenceId}/itens`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ linha_id: parseInt(div.dataset.id), ordem })
                     });
+                    if(!addRes.ok) throw new Error('Erro ao adicionar item à sequência');
 
                     // Marca como já adicionado
                     alreadyInSequence.add(String(div.dataset.id));
@@ -254,28 +265,24 @@ async function showAddToSequenceModal(currentItem) {
             return;
         }
 
+        const norm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
         const filtered = allItems.filter(i =>
-            i.id !== currentItem.id &&
-            i.nome.toLowerCase().includes(term)
+            Number(i.id) !== Number(currentItem.id) && norm(i.nome).includes(norm(term))
         );
 
         renderResults(filtered);
     });
 
+    renderResults(allItems.filter(i => Number(i.id) !== Number(currentItem.id)));
     // ---- Fechar ----
-    const close = () => document.body.removeChild(modal);
+    const close = () => { document.removeEventListener('keydown', escHandler); modal.remove(); };
     modal.querySelector('[data-close]')?.addEventListener('click', close);
     modal.addEventListener('click', (e) => {
         if (e.target === modal) close();
     });
 
     // ESC fecha
-    const escHandler = (e) => {
-        if (e.key === 'Escape') {
-            close();
-            document.removeEventListener('keydown', escHandler);
-        }
-    };
+    const escHandler = e => { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', escHandler);
 }
 
@@ -288,7 +295,8 @@ function escapeHtmlClient(str) {
 
 async function getSequenceButtons(itemId) {
     const response = await fetch(`/linhas/${itemId}/sequencias`);
-    const data = await response.json();
+    const data = await response.json().catch(()=>({}));
+    if(!response.ok) return '<button class="sequence-action" id="createSequence">Criar Sequência</button>';
 
     if (data.total_sequencias > 0) {
         return `

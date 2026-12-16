@@ -37,10 +37,18 @@ function getAllTagsFlat() {
 
 // Selecionar tag
 function selectTag(tag) {
-    if (!state.selectedTags.includes(tag)) {
-        state.selectedTags.push(tag);
-        updateSelectedTags();
-    }
+    state.selectedTags = state.selectedTags.includes(tag)
+        ? state.selectedTags.filter(t => t !== tag)
+        : [...state.selectedTags, tag];
+    updateSelectedTags();
+    syncTagSelection();
+}
+function syncTagSelection() {
+    document.querySelectorAll('.tags-grid .tag').forEach(el => {
+        const selected = state.selectedTags.includes(el.dataset.tag || el.textContent.trim());
+        el.classList.toggle('selected', selected);
+        el.setAttribute('aria-pressed', String(selected));
+    });
 }
 
 // Atualizar tags selecionadas na interface
@@ -49,11 +57,12 @@ function updateSelectedTags() {
         selectedTagsContainer.style.display = 'none';
     } else {
         selectedTagsContainer.style.display = 'flex';
-        selectedTagsContainer.innerHTML = state.selectedTags
-            .map(tag => `<span class="selected-tag">${tag}</span>`)
-            .join('');
-        document.querySelectorAll('.selected-tag').forEach(tagElement => {
-            tagElement.addEventListener('click', () => removeTag(tagElement.textContent));
+        selectedTagsContainer.innerHTML = '';
+        state.selectedTags.forEach(tag => {
+            const el=document.createElement('button'); el.type='button'; el.className='selected-tag';
+            el.textContent=`${tag} ×`; el.title='Remover tag';
+            el.addEventListener('click', () => removeTag(tag));
+            selectedTagsContainer.appendChild(el);
         });
     }
 }
@@ -61,7 +70,7 @@ function updateSelectedTags() {
 // Remover tag selecionada
 function removeTag(tag) {
     state.selectedTags = state.selectedTags.filter(selectedTag => selectedTag !== tag);
-    updateSelectedTags();
+    updateSelectedTags(); syncTagSelection();
 }
 
 // Exibir tags agrupadas por categoria com comportamento de acordeão
@@ -111,8 +120,10 @@ function showAllTags() {
         
         // Adicionar cada tag da categoria
         tags.forEach(tag => {
-            const tagElement = document.createElement('span');
+            const tagElement = document.createElement('button');
+            tagElement.type='button';
             tagElement.className = 'tag';
+            tagElement.dataset.tag = tag;
             tagElement.textContent = tag;
             tagElement.addEventListener('click', () => {
                 selectTag(tag);
@@ -142,8 +153,7 @@ function showAllTags() {
         accordionHeader.addEventListener('click', () => {
             const isCurrentlyActive = accordionItem.classList.contains('active');
             
-            // Se já está ativo, não faz nada
-            if (isCurrentlyActive) return;
+            if (isCurrentlyActive) { closeAllAccordions(); showAllCategories(); return; }
             
             // Esconde todas as outras categorias e expande apenas esta
             expandSingleCategory(categoryName);
@@ -151,6 +161,7 @@ function showAllTags() {
     });
     
     tagsContainer.appendChild(categoriesContainer);
+    syncTagSelection();
 }
 
 // Expande uma única categoria, escondendo as outras

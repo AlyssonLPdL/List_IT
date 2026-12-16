@@ -1,5 +1,7 @@
 import { modal, lineModal, state, createListBtn, closeModal, closeLineModal } from './constants.js';
 import { updateSelectedTags } from './tagsSystem.js';
+const escapeHtml = v => String(v ?? '').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const safeImageUrl = v => /^https?:\/\//i.test(String(v||'')) ? String(v) : '';
 
 // ---------------------------- MODAL EVENTS ----------------------------
 function initModalEvents() {
@@ -15,25 +17,30 @@ function initModalEvents() {
         modal.classList.add('hidden');
     });
 
-    // Fechar modal de adicionar linha
     function fecharModalLine() {
         lineModal.classList.remove('show');
-        setTimeout(() => {
-            lineModal.classList.add('hidden');
-        }, 300);
-    }
-
-    closeLineModal.addEventListener('click', () => {
-        state.selectedTags = [];
+        lineModal.classList.add('hidden');
+        state.selectedTags=[]; state.selectedMedia=null; state.formMode='add'; state.currentEditingId=null;
         updateSelectedTags();
-        fecharModalLine();
+        document.getElementById('selected-media-preview')?.classList.add('hidden');
+    }
+    closeLineModal.addEventListener('click', fecharModalLine);
+    lineModal.addEventListener('click', e => { if (e.target === lineModal) fecharModalLine(); });
+    modal.addEventListener('click', e => { if (e.target === modal) { modal.classList.remove('show'); modal.classList.add('hidden'); } });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        if (lineModal.classList.contains('show')) fecharModalLine();
+        else if (modal.classList.contains('show')) { modal.classList.remove('show'); modal.classList.add('hidden'); }
+        else if (imageTestModal?.classList.contains('show')) closeImageTestModalHandler();
+        else {
+            const exp=document.getElementById('export-modal');
+            if (exp?.classList.contains('show')) { exp.classList.remove('show'); exp.classList.add('hidden'); }
+        }
     });
-
-    lineModal.addEventListener('click', (e) => {
-        if (e.target === lineModal) {
-            state.selectedTags = [];
-            updateSelectedTags();
-            fecharModalLine();
+    document.addEventListener('keydown', e => {
+        if (e.key === '/' && !e.target.closest('input,textarea,select,[contenteditable="true"]')) {
+            const search=document.getElementById('search-name');
+            if (search) { e.preventDefault(); search.focus(); search.select(); }
         }
     });
 }
@@ -41,6 +48,7 @@ function initModalEvents() {
 // ---------------------------- MODAL DE TESTE DE IMAGEM ----------------------------
 let imageTestModal, closeImageTestModal, imageTestForm, testImageName, testImageType, testImageResult;
 let isImageTestInitialized = false;
+let imageTestSeq = 0;
 
 function initImageTestModal() {
     if (isImageTestInitialized) return;
@@ -69,6 +77,7 @@ function initImageTestModal() {
 }
 
 function closeImageTestModalHandler() {
+    imageTestSeq++;
     if (imageTestModal) {
         imageTestModal.classList.remove('show');
         imageTestModal.classList.add('hidden');
@@ -97,24 +106,27 @@ async function handleImageTestSubmit(e) {
         return;
     }
     
+    const req=++imageTestSeq;
     // Mostra loader
     testImageResult.innerHTML = `
         <div style="width: 100%; text-align: center; padding: 40px;">
             <div style="display: inline-block; width: 40px; height: 40px; border: 4px solid #f3f3f3; border-top: 4px solid #4a6fc5; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
-            <p style="margin-top: 15px; color: #666;">Buscando imagens para "${nome}"...</p>
+            <p style="margin-top: 15px; color: #666;">Buscando imagens para "${escapeHtml(nome)}"...</p>
         </div>
     `;
     
     try {
         const url = `/search_images?q=${encodeURIComponent(nome)}&type=${encodeURIComponent(tipo)}`;
         const response = await fetch(url);
-        const data = await response.json();
+        const data = await response.json().catch(()=>({}));
+        if (req !== imageTestSeq) return;
+        if (!response.ok) throw new Error(data.error || 'Erro na busca');
 
         if (data.error) {
             testImageResult.innerHTML = `
                 <div style="width: 100%; text-align: center; padding: 30px; color: #e74c3c;">
                     <i class="fas fa-exclamation-triangle" style="font-size: 30px; display: block; margin-bottom: 10px;"></i>
-                    <p style="font-weight: 600;">Erro: ${data.error}</p>
+                    <p style="font-weight: 600;">Erro: ${escapeHtml(data.error)}</p>
                 </div>
             `;
             return;
@@ -129,78 +141,28 @@ async function handleImageTestSubmit(e) {
                     </p>
                 </div>
             `;
-            html += `<div style="display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; width: 100%;">`;
-            
-            data.image_urls.forEach((url, index) => {
-                html += `
-                    <div class="image-result-item" style="
-                        border: 2px solid var(--color-border, #e0e0e0);
-                        padding: 12px;
-                        border-radius: 12px;
-                        max-width: 200px;
-                        background: var(--color-card-bg, #fff);
-                        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-                        transition: transform 0.3s, box-shadow 0.3s;
-                        position: relative;
-                        cursor: pointer;
-                    " onclick="window.open('${url}', '_blank')">
-                        <img src="${url}" alt="Resultado ${index + 1}" 
-                             style="width: 100%; height: 250px; border-radius: 8px; object-fit: cover; display: block;">
-                        <div style="
-                            position: absolute;
-                            top: 8px;
-                            right: 8px;
-                            background: rgba(0,0,0,0.7);
-                            color: white;
-                            padding: 4px 10px;
-                            border-radius: 20px;
-                            font-size: 11px;
-                            font-weight: 600;
-                        ">
-                            #${index + 1}
-                        </div>
-                        <div style="
-                            margin-top: 10px;
-                            display: flex;
-                            gap: 8px;
-                            justify-content: center;
-                        ">
-                            <button onclick="event.stopPropagation(); window.open('${url}', '_blank')" style="
-                                padding: 6px 12px;
-                                background: #4a6fc5;
-                                color: white;
-                                border: none;
-                                border-radius: 6px;
-                                cursor: pointer;
-                                font-size: 12px;
-                                transition: background 0.3s;
-                            ">
-                                <i class="fas fa-external-link-alt"></i> Abrir
-                            </button>
-                            <button onclick="event.stopPropagation(); navigator.clipboard.writeText('${url}').then(() => { alert('URL copiada!'); })" style="
-                                padding: 6px 12px;
-                                background: #2ecc71;
-                                color: white;
-                                border: none;
-                                border-radius: 6px;
-                                cursor: pointer;
-                                font-size: 12px;
-                                transition: background 0.3s;
-                            ">
-                                <i class="fas fa-copy"></i> Copiar
-                            </button>
-                        </div>
-                    </div>
-                `;
-            });
-            
-            html += '</div>';
             testImageResult.innerHTML = html;
+            const grid=document.createElement('div'); grid.className='image-test-grid';
+            data.image_urls.forEach((rawUrl,index)=>{
+                const url=safeImageUrl(rawUrl,'');
+                if(!url) return;
+                const card=document.createElement('div'); card.className='image-result-item';
+                const img=document.createElement('img'); img.src=url; img.alt=`Resultado ${index+1}`; img.loading='lazy';
+                const badge=document.createElement('span'); badge.className='image-result-badge'; badge.textContent=`#${index+1}`;
+                const actions=document.createElement('div'); actions.className='image-result-actions';
+                const open=document.createElement('button'); open.type='button'; open.textContent='Abrir';
+                open.addEventListener('click',()=>window.open(url,'_blank','noopener'));
+                const copy=document.createElement('button'); copy.type='button'; copy.textContent='Copiar URL';
+                copy.addEventListener('click',async()=>{ await navigator.clipboard.writeText(url); copy.textContent='Copiada!'; setTimeout(()=>copy.textContent='Copiar URL',1200); });
+                actions.append(open,copy); card.append(img,badge,actions); grid.appendChild(card);
+            });
+            testImageResult.appendChild(grid);
+            return;
         } else {
             testImageResult.innerHTML = `
                 <div style="width: 100%; text-align: center; padding: 40px; color: #f39c12;">
                     <i class="fas fa-frown" style="font-size: 40px; display: block; margin-bottom: 15px; opacity: 0.5;"></i>
-                    <p style="font-weight: 600;">Nenhuma imagem encontrada para "${nome}"</p>
+                    <p style="font-weight: 600;">Nenhuma imagem encontrada para "${escapeHtml(nome)}"</p>
                     <p style="font-size: 14px; color: #999;">Tente usar um nome diferente ou verificar o tipo selecionado.</p>
                 </div>
             `;
@@ -209,7 +171,7 @@ async function handleImageTestSubmit(e) {
         testImageResult.innerHTML = `
             <div style="width: 100%; text-align: center; padding: 30px; color: #e74c3c;">
                 <i class="fas fa-exclamation-triangle" style="font-size: 30px; display: block; margin-bottom: 10px;"></i>
-                <p style="font-weight: 600;">Erro na requisição: ${error.message}</p>
+                <p style="font-weight: 600;">Erro na requisição: ${escapeHtml(error.message)}</p>
             </div>
         `;
     }

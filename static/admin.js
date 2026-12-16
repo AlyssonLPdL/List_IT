@@ -27,6 +27,8 @@ const AppState = {
     },
     sort: "name-asc",
     view: "grid",
+    loadSeq: 0,
+    submitting: false,
 };
 
 const $ = (sel, ctx = document) => ctx.querySelector(sel);
@@ -37,7 +39,7 @@ function escapeHtml(s) {
     return String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
 }
 function normalize(s) {
-    return String(s || "").toLowerCase()
+    return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()
         .replace(/\b(i{1,3}|iv|v|vi{0,3}|ix|x)\b/g, "")
         .replace(/[^\w\s]/g, "")
         .replace(/\s+/g, " ")
@@ -58,16 +60,21 @@ function toast(msg, type = "info") {
 
 /* ========== Load ========== */
 async function loadData() {
+    const req=++AppState.loadSeq;
     try {
         const res = await fetch("/admin/data");
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        AppState.items = data.items;
-        AppState.listas = data.listas;
-        AppState.sequencias = data.sequencias;
-        renderStats();
-        renderFilters();
-        applyFilters();
+        if (req !== AppState.loadSeq) return;
+        AppState.items = (Array.isArray(data.items)?data.items:[]).map(it=>({
+            ...it, nome:String(it.nome??""), tags:String(it.tags??""), lista_nome:String(it.lista_nome??"—"),
+            sinonimos:Array.isArray(it.sinonimos)?it.sinonimos.map(String):[], sequencias:Array.isArray(it.sequencias)?it.sequencias:[]
+        }));
+        AppState.listas = Array.isArray(data.listas)?data.listas:[];
+        AppState.sequencias = Array.isArray(data.sequencias)?data.sequencias:[];
+        const ids=new Set(AppState.items.map(i=>i.id));
+        AppState.selected=new Set([...AppState.selected].filter(id=>ids.has(id)));
+        renderStats(); renderFilters(); applyFilters(); updateSelectionUI();
     } catch (e) {
         console.error(e);
         $("#items-wrap").innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i><h3>Erro ao carregar</h3><p>${escapeHtml(e.message)}</p></div>`;
@@ -102,10 +109,9 @@ function renderStats() {
     `).join("");
 
     $$("#stats-bar .stat-chip").forEach((el, idx) => {
-        el.addEventListener("click", () => {
-            const fn = stats[idx].filter;
-            if (fn) fn();
-        });
+        el.addEventListener("click", () => { const fn=stats[idx].filter; if(fn) fn(); });
+        const active=(s.key==="missingImg"&&AppState.filters.hasImage==="missing")||(s.key==="missingSin"&&AppState.filters.hasSinopse==="missing")||(s.key==="noSeq"&&AppState.filters.hasSequence==="no");
+        el.classList.toggle("active",!!active);
     });
 }
 
@@ -138,12 +144,18 @@ function renderFilters() {
     const allTags = Object.keys(tagsCount).sort((a, b) => a.localeCompare(b, "pt-BR"));
 
     const sidebar = $("#filters-container");
+    const collapsed=new Set($$(".filter-group",sidebar).filter(g=>g.classList.contains("collapsed")).map(g=>g.querySelector(".filter-group-title span")?.textContent));
+    const oldTagSearch=$("#tag-search-input",sidebar)?.value || "";
     sidebar.innerHTML = "";
+    const restoreCollapsed=g=>{ if(collapsed.has(g.querySelector(".filter-group-title span")?.textContent)) g.classList.add("collapsed"); return g; };
 
     const mkCheckGroup = (title, key, mapObj, isSet) => {
         const g = document.createElement("div");
         g.className = "filter-group";
-        const entries = Object.entries(mapObj).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+        const merged={...mapObj};
+        const setName={lists:"lists",contents:"contents",statuses:"statuses",opinions:"opinions"}[key];
+        AppState.filters[setName]?.forEach(v=>{ if(!(v in merged)) merged[v]=0; });
+        const entries = Object.entries(merged).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
         g.innerHTML = `
             <div class="filter-group-title"><span>${title}</span><i class="fas fa-chevron-down"></i></div>
             <div class="filter-group-body">
@@ -161,13 +173,13 @@ function renderFilters() {
     };
 
     // LISTAS
-    sidebar.appendChild(mkCheckGroup("Listas", "lists", listsCount, v => AppState.filters.lists.has(v)));
+    sidebar.appendChild(restoreCollapsed(mkCheckGroup("Listas", "lists", listsCount, v => AppState.filters.lists.has(v))));
     // TIPO
-    sidebar.appendChild(mkCheckGroup("Tipo de Conteúdo", "contents", contentsCount, v => AppState.filters.contents.has(v)));
+    sidebar.appendChild(restoreCollapsed(mkCheckGroup("Tipo de Conteúdo", "contents", contentsCount, v => AppState.filters.contents.has(v))));
     // STATUS
-    sidebar.appendChild(mkCheckGroup("Status", "statuses", statusesCount, v => AppState.filters.statuses.has(v)));
+    sidebar.appendChild(restoreCollapsed(mkCheckGroup("Status", "statuses", statusesCount, v => AppState.filters.statuses.has(v))));
     // OPINIÃO
-    sidebar.appendChild(mkCheckGroup("Opinião", "opinions", opinionsCount, v => AppState.filters.opinions.has(v)));
+    sidebar.appendChild(restoreCollapsed(mkCheckGroup("Opinião", "opinions", opinionsCount, v => AppState.filters.opinions.has(v))));
 
     // ============================================================
     // TAGS — sistema AND / OR / NOT (4 estados por chip)
@@ -199,7 +211,7 @@ function renderFilters() {
             <input type="text" class="tag-search" id="tag-search-input" placeholder="Filtrar tags...">
 
             <div class="tag-filter-grid" id="tag-grid">
-                ${allTags.slice(0, 300).map(t => {
+                ${[...new Set([...allTags,...AppState.filters.tagStates.keys()])].sort((a,b)=>a.localeCompare(b,"pt-BR")).map(t => {
                     const state = AppState.filters.tagStates.get(t);
                     const cls = state ? `state-${state}` : "";
                     const badgeText = state === "and" ? "&" : state === "or" ? "|" : state === "not" ? "!" : "";
@@ -251,13 +263,17 @@ function renderFilters() {
 
     // Filtro de tags por nome (só esconde chips, não re-renderiza)
     const tagSearchInput = tagsGroup.querySelector("#tag-search-input");
-    tagSearchInput.addEventListener("input", () => {
-        const q = tagSearchInput.value.toLowerCase().trim();
-        tagsGroup.querySelectorAll(".tag-chip").forEach(chip => {
-            const t = (chip.dataset.tag || "").toLowerCase();
-            chip.style.display = (!q || t.includes(q)) ? "" : "none";
+    tagSearchInput.value=oldTagSearch;
+    const applyTagSearch=()=>{
+        const q=normalize(tagSearchInput.value); let shown=0;
+        tagsGroup.querySelectorAll(".tag-chip").forEach(chip=>{
+            const active=AppState.filters.tagStates.has(chip.dataset.tag);
+            const match=!q || normalize(chip.dataset.tag).includes(q);
+            const show=match && (active || q || shown<300);
+            chip.style.display=show?"":"none"; if(show) shown++;
         });
-    });
+    };
+    tagSearchInput.addEventListener("input", applyTagSearch); applyTagSearch();
 
     // Botão "Limpar"
     tagsGroup.querySelector("#tags-clear-btn").addEventListener("click", () => {
@@ -271,7 +287,7 @@ function renderFilters() {
         applyFilters();
     });
 
-    sidebar.appendChild(tagsGroup);
+    sidebar.appendChild(restoreCollapsed(tagsGroup));
     updateTagExpression();
 
     // Special filters
@@ -308,7 +324,7 @@ function renderFilters() {
             applyFilters();
         });
     });
-    sidebar.appendChild(special);
+    sidebar.appendChild(restoreCollapsed(special));
 
     // Delegated handler for checkbox groups
     sidebar.querySelectorAll('.filter-item input[data-group]').forEach(inp => {
@@ -317,6 +333,7 @@ function renderFilters() {
             const val = inp.dataset.value;
             if (inp.checked) AppState.filters[group].add(val);
             else AppState.filters[group].delete(val);
+            inp.closest(".filter-item")?.classList.toggle("active",inp.checked);
             applyFilters();
         });
     });
@@ -344,15 +361,15 @@ function updateTagExpression() {
 /* ========== Filter logic ========== */
 function applyFilters() {
     const f = AppState.filters;
-    const q = f.search.trim().toLowerCase();
+    const q = normalize(f.search);
 
     let filtered = AppState.items.filter(it => {
         // Search: nome / sinonimos / tags
         if (q) {
-            const n = it.nome.toLowerCase();
-            const s = (it.sinonimos || []).some(x => x.toLowerCase().includes(q));
-            const t = (it.tags || "").toLowerCase().includes(q);
-            const l = (it.lista_nome || "").toLowerCase().includes(q);
+            const n = normalize(it.nome);
+            const s = (Array.isArray(it.sinonimos)?it.sinonimos:[]).some(x => normalize(x).includes(q));
+            const t = normalize(it.tags);
+            const l = normalize(it.lista_nome);
             if (!n.includes(q) && !s && !t && !l) return false;
         }
 
@@ -403,15 +420,17 @@ function applyFilters() {
 }
 
 function sortItems(arr, mode) {
-    const a = [...arr];
-    switch (mode) {
-        case "name-asc":   return a.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR", { sensitivity: "base" }));
-        case "name-desc":  return a.sort((x, y) => y.nome.localeCompare(x.nome, "pt-BR", { sensitivity: "base" }));
-        case "ep-asc":     return a.sort((x, y) => (parseInt(x.episodio) || 0) - (parseInt(y.episodio) || 0));
-        case "ep-desc":    return a.sort((x, y) => (parseInt(y.episodio) || 0) - (parseInt(x.episodio) || 0));
-        case "opinion":    return a.sort((x, y) => (OPINION_PRIORITY[x.opiniao] ?? 99) - (OPINION_PRIORITY[y.opiniao] ?? 99));
-        case "recent":     return a.sort((x, y) => String(y.created_at || "").localeCompare(String(x.created_at || "")));
-        case "list":       return a.sort((x, y) => (x.lista_nome || "").localeCompare(y.lista_nome || "", "pt-BR") || x.nome.localeCompare(y.nome, "pt-BR"));
+    const name=(x,y)=>String(x.nome||"").localeCompare(String(y.nome||""),"pt-BR",{sensitivity:"base",numeric:true})||x.id-y.id;
+    const ep=x=>Number.parseFloat(x.episodio)||0;
+    const a=[...arr];
+    switch(mode){
+        case "name-asc": return a.sort(name);
+        case "name-desc": return a.sort((x,y)=>-name(x,y));
+        case "ep-asc": return a.sort((x,y)=>ep(x)-ep(y)||name(x,y));
+        case "ep-desc": return a.sort((x,y)=>ep(y)-ep(x)||name(x,y));
+        case "opinion": return a.sort((x,y)=>(OPINION_PRIORITY[x.opiniao]??99)-(OPINION_PRIORITY[y.opiniao]??99)||name(x,y));
+        case "recent": return a.sort((x,y)=>(Date.parse(y.created_at)||0)-(Date.parse(x.created_at)||0)||name(x,y));
+        case "list": return a.sort((x,y)=>String(x.lista_nome||"").localeCompare(String(y.lista_nome||""),"pt-BR")||name(x,y));
     }
     return a;
 }
@@ -436,12 +455,16 @@ function renderItems() {
         const id = parseInt(card.dataset.id);
         const cb = card.querySelector(".item-checkbox");
         if (cb) {
-            cb.addEventListener("click", e => e.stopPropagation());
-            cb.addEventListener("change", () => toggleSelect(id));
+            cb.addEventListener("click", e => {
+                e.stopPropagation();
+                if (e.shiftKey && AppState.lastClickedId != null) { e.preventDefault(); selectRange(AppState.lastClickedId,id); }
+            });
+            cb.addEventListener("change", () => { toggleSelect(id); AppState.lastClickedId=id; });
         }
         card.addEventListener("click", e => {
             if (e.target.closest(".item-checkbox")) return;
-            if (e.shiftKey && AppState.lastClickedId != null) {
+            if (e.detail > 1) return;
+            if (e.shiftKey && AppState.lastClickedId != null && AppState.filtered.some(i=>i.id===AppState.lastClickedId)) {
                 selectRange(AppState.lastClickedId, id);
             } else {
                 toggleSelect(id);
@@ -449,13 +472,15 @@ function renderItems() {
             }
         });
         card.addEventListener("dblclick", () => openPreview(id));
+        card.tabIndex=0; card.setAttribute("role","button"); card.setAttribute("aria-label",`Selecionar ${card.querySelector(".item-card-title")?.textContent||id}`);
+        card.addEventListener("keydown",e=>{ if(e.key==="Enter"||e.key===" "){e.preventDefault();toggleSelect(id);AppState.lastClickedId=id;} if(e.key==="Enter"&&e.ctrlKey) openPreview(id); });
     });
 }
 
 function renderCard(it) {
     const selected = AppState.selected.has(it.id) ? "selected" : "";
     const checked = AppState.selected.has(it.id) ? "checked" : "";
-    const img = it.imagem_url || "https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa";
+    const img = /^https?:\/\//i.test(it.imagem_url||"") ? it.imagem_url : "https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa";
     const tags = (it.tags || "").split(",").map(t => t.trim()).filter(Boolean).slice(0, 4);
     const hasImg = it.imagem_url && !it.imagem_url.includes("placeholder");
 
@@ -469,12 +494,12 @@ function renderCard(it) {
         <input type="checkbox" class="item-checkbox" ${checked}>
         <div class="item-badges">${badges.join("")}</div>
         <div class="item-card-image">
-            <img src="${escapeHtml(img)}" alt="${escapeHtml(it.nome)}" loading="lazy" onerror="this.src='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Erro'">
+            <img src="${escapeHtml(img)}" alt="${escapeHtml(it.nome)}" loading="lazy" onerror="this.onerror=null;this.src='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Erro'">
         </div>
         <div class="item-card-content">
             <h3 class="item-card-title">${escapeHtml(it.nome)}</h3>
             <div class="item-card-meta">
-                <span><i class="fas fa-hashtag"></i> ${escapeHtml(it.episodio || "—")}</span>
+                <span><i class="fas fa-hashtag"></i> ${escapeHtml(it.episodio ?? "—")}</span>
                 <span>${escapeHtml(it.conteudo || "")}</span>
             </div>
             <div class="item-card-meta">
@@ -505,7 +530,9 @@ function selectRange(fromId, toId) {
 function updateSelectionUI() {
     const bar = $("#bulk-bar");
     const count = AppState.selected.size;
-    $("#bulk-count-text").textContent = count;
+    const visible=AppState.filtered.filter(i=>AppState.selected.has(i.id)).length;
+    const hidden=count-visible;
+    $("#bulk-count-text").textContent = hidden ? `${count} (${visible} visíveis, ${hidden} ocultos)` : count;
     bar.classList.toggle("hidden", count === 0);
 
     document.querySelectorAll(".item-card").forEach(card => {
@@ -520,6 +547,17 @@ function updateSelectionUI() {
 function clearSelection() {
     AppState.selected.clear();
     updateSelectionUI();
+}
+
+let modalCleanup=null;
+function bindModalClose(panel,overlay){
+    modalCleanup?.();
+    const close=()=>{ document.removeEventListener("keydown",esc); overlay.removeEventListener("click",outside); panel.innerHTML=""; overlay.classList.add("hidden"); modalCleanup=null; };
+    const outside=e=>{ if(e.target===overlay && !AppState.submitting) close(); };
+    const esc=e=>{ if(e.key==="Escape" && !AppState.submitting) close(); };
+    panel.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>{if(!AppState.submitting)close();}));
+    overlay.addEventListener("click",outside); document.addEventListener("keydown",esc);
+    modalCleanup=close; return close;
 }
 
 /* ========== Bulk Modal ========== */
@@ -563,8 +601,11 @@ function openBulkModal(op) {
 
     // ============================================================
 
-    let body = "";
-    let footer = "";
+    let body = ""; let footer = "";
+    const commonValue=field=>{ const vals=[...new Set(selectedItems.map(i=>i[field]).filter(Boolean))]; return vals.length===1?vals[0]:""; };
+    const optionsWithPlaceholder=(values,current="")=>`<option value="">Selecione…</option>`+values.map(v=>`<option value="${escapeHtml(v)}" ${v===current?"selected":""}>${escapeHtml(v)}</option>`).join("");
+    const hiddenCount=ids.length-AppState.filtered.filter(i=>AppState.selected.has(i.id)).length;
+    const hiddenWarning=hiddenCount?`<p class="bulk-warning">${hiddenCount} item(ns) selecionado(s) estão fora do filtro atual e também serão afetados.</p>`:"";
 
     const mkChips = (id) =>
         `<div class="chip-input" id="${id}">
@@ -665,21 +706,21 @@ function openBulkModal(op) {
         // ------------------------------------------------------------
         case "status":
             body = `<label class="form-label">Novo status</label>
-                    <select class="form-select" id="bulk-value">${STATUSES.map(s => `<option>${s}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value">${optionsWithPlaceholder(STATUSES,commonValue("status"))}</select>`;
             footer = `<button class="btn" data-close>Cancelar</button>
                       <div class="right"><button class="btn primary" data-apply="set_status">Aplicar</button></div>`;
             break;
 
         case "opiniao":
             body = `<label class="form-label">Nova opinião</label>
-                    <select class="form-select" id="bulk-value">${OPINIONS.map(s => `<option>${s}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value">${optionsWithPlaceholder(OPINIONS,commonValue("opiniao"))}</select>`;
             footer = `<button class="btn" data-close>Cancelar</button>
                       <div class="right"><button class="btn primary" data-apply="set_opiniao">Aplicar</button></div>`;
             break;
 
         case "conteudo":
             body = `<label class="form-label">Novo tipo</label>
-                    <select class="form-select" id="bulk-value">${CONTENT_TYPES.map(s => `<option>${s}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value">${optionsWithPlaceholder(CONTENT_TYPES,commonValue("conteudo"))}</select>`;
             footer = `<button class="btn" data-close>Cancelar</button>
                       <div class="right"><button class="btn primary" data-apply="set_conteudo">Aplicar</button></div>`;
             break;
@@ -699,24 +740,31 @@ function openBulkModal(op) {
 
         case "move":
             body = `<label class="form-label">Mover para lista</label>
-                    <select class="form-select" id="bulk-value">${AppState.listas.map(l => `<option value="${l.id}">${escapeHtml(l.nome)}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value"><option value="">Selecione…</option>${AppState.listas.map(l => `<option value="${l.id}">${escapeHtml(l.nome)}</option>`).join("")}</select>
+                    ${AppState.listas.length?"":'<p class="bulk-warning">Nenhuma lista cadastrada.</p>'}`;
             footer = `<button class="btn" data-close>Cancelar</button>
-                      <div class="right"><button class="btn primary" data-apply="move_to_lista">Mover</button></div>`;
+                      <div class="right"><button class="btn primary" data-apply="move_to_lista" ${AppState.listas.length?"":"disabled"}>Mover</button></div>`;
             break;
 
         case "seq-add":
             body = `<label class="form-label">Adicionar à sequência</label>
-                    <select class="form-select" id="bulk-value">${AppState.sequencias.map(l => `<option value="${l.id}">${escapeHtml(l.nome)}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value"><option value="">Selecione…</option>${AppState.sequencias.map(l => `<option value="${l.id}">${escapeHtml(l.nome)}</option>`).join("")}</select>
+                    ${AppState.sequencias.length?"":'<p class="bulk-warning">Nenhuma sequência cadastrada.</p>'}`;
             footer = `<button class="btn" data-close>Cancelar</button>
-                      <div class="right"><button class="btn primary" data-apply="add_to_sequence">Adicionar</button></div>`;
+                      <div class="right"><button class="btn primary" data-apply="add_to_sequence" ${AppState.sequencias.length?"":"disabled"}>Adicionar</button></div>`;
             break;
 
-        case "seq-rm":
+        case "seq-rm": {
+            const relevant=new Map();
+            selectedItems.forEach(it=>(it.sequencias||[]).forEach(seq=>relevant.set(seq.id,{...seq,count:(relevant.get(seq.id)?.count||0)+1})));
+            const seqs=[...relevant.values()];
             body = `<label class="form-label">Remover da sequência</label>
-                    <select class="form-select" id="bulk-value">${AppState.sequencias.map(l => `<option value="${l.id}">${escapeHtml(l.nome)}</option>`).join("")}</select>`;
+                    <select class="form-select" id="bulk-value"><option value="">Selecione…</option>${seqs.map(l => `<option value="${l.id}">${escapeHtml(l.nome)} (${l.count} selecionado(s))</option>`).join("")}</select>
+                    ${seqs.length?"":'<p class="bulk-warning">Os itens selecionados não estão em sequências.</p>'}`;
             footer = `<button class="btn" data-close>Cancelar</button>
-                      <div class="right"><button class="btn danger" data-apply="remove_from_sequence">Remover</button></div>`;
+                      <div class="right"><button class="btn danger" data-apply="remove_from_sequence" ${seqs.length?"":"disabled"}>Remover</button></div>`;
             break;
+        }
 
         case "refresh":
             body = `<p style="margin:0;color:var(--text-dim);font-size:.85rem;">Buscar imagem, sinopse e sinônimos novamente para ${ids.length} itens?<br>Isso pode demorar alguns segundos.</p>`;
@@ -737,7 +785,7 @@ function openBulkModal(op) {
             <h3>Ação em massa · ${ids.length} item(ns)</h3>
             <button class="close-x" data-close>×</button>
         </header>
-        <div class="modal-body">${body}</div>
+        <div class="modal-body">${hiddenWarning}${body}</div>
         <footer>${footer}</footer>
     `;
 
@@ -770,16 +818,12 @@ function openBulkModal(op) {
         });
     }
 
-    // ---- Close handlers ----
-    const close = () => { overlay.classList.add("hidden"); panel.innerHTML = ""; };
-    panel.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", close));
-    overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
-    const escHandler = e => { if (e.key === "Escape") { close(); document.removeEventListener("keydown", escHandler); } };
-    document.addEventListener("keydown", escHandler);
+    const close = bindModalClose(panel,overlay);
 
     // ---- Apply ----
-    panel.querySelector("[data-apply]")?.addEventListener("click", async () => {
-        const action = panel.querySelector("[data-apply]").dataset.apply;
+    panel.querySelector("[data-apply]")?.addEventListener("click", async e => {
+        if(AppState.submitting) return;
+        const applyBtn=e.currentTarget; const action=applyBtn.dataset.apply;
         let operation;
 
         if (action === "add_tags") {
@@ -805,14 +849,14 @@ function openBulkModal(op) {
             const val = mode === "set"
                 ? panel.querySelector("#ep-set").value
                 : panel.querySelector("#ep-inc").value;
-            operation = {
-                type: mode === "set" ? "set_episodio" : "increment_episodio",
-                value: parseInt(val) || 0
-            };
+            const num=Number(val);
+            if(val==="" || !Number.isFinite(num) || (mode==="set"&&num<0) || (mode==="inc"&&num===0)) return toast("Informe um episódio válido","error");
+            operation={type:mode==="set"?"set_episodio":"increment_episodio",value:num};
 
         } else if (["move_to_lista", "add_to_sequence", "remove_from_sequence"].includes(action)) {
-            const v = panel.querySelector("#bulk-value").value;
-            operation = { type: action, value: parseInt(v) };
+            const v=panel.querySelector("#bulk-value").value;
+            if(!v) return toast("Selecione um destino","error");
+            operation={type:action,value:parseInt(v,10)};
 
         } else if (action === "refresh_media") {
             operation = { type: "refresh_media" };
@@ -822,11 +866,14 @@ function openBulkModal(op) {
             operation = { type: "delete" };
 
         } else {
-            operation = { type: action, value: panel.querySelector("#bulk-value").value };
+            const value=panel.querySelector("#bulk-value").value;
+            if(!value) return toast("Selecione um valor","error");
+            operation={type:action,value};
         }
-
-        await applyBulk(ids, [operation]);
-        close();
+        applyBtn.disabled=true; const oldText=applyBtn.textContent; applyBtn.textContent="Aplicando…";
+        const ok=await applyBulk(ids,[operation]);
+        applyBtn.disabled=false; applyBtn.textContent=oldText;
+        if(ok) close();
     });
 }
 
@@ -836,7 +883,7 @@ function setupChipInput(wrap) {
     const chips = [];
 
     const addChip = (val) => {
-        val = val.trim(); if (!val || chips.includes(val)) return;
+        val=String(val).trim(); if(!val || chips.some(c=>c.casefold?.()===val.casefold?.() || c.toLowerCase()===val.toLowerCase())) return;
         chips.push(val);
         const chip = document.createElement("span");
         chip.className = "chip";
@@ -848,18 +895,20 @@ function setupChipInput(wrap) {
         chipsBox.appendChild(chip);
     };
 
+    inp.addEventListener("paste",e=>{
+        const text=e.clipboardData?.getData("text")||"";
+        if(/[,\n;]/.test(text)){ e.preventDefault(); text.split(/[,\n;]+/).forEach(addChip); inp.value=""; }
+    });
     inp.addEventListener("keydown", e => {
         if (e.key === "Enter" || e.key === ",") {
-            e.preventDefault();
-            addChip(inp.value);
-            inp.value = "";
+            e.preventDefault(); inp.value.split(/[,;\n]+/).forEach(addChip); inp.value="";
         } else if (e.key === "Backspace" && !inp.value && chips.length) {
             const last = chipsBox.lastChild;
             if (last) { last.querySelector("button")?.click(); }
         }
     });
 
-    wrap._getChips = () => [...chips];
+    wrap._getChips=()=>{ if(inp.value.trim()){ inp.value.split(/[,;\n]+/).forEach(addChip); inp.value=""; } return [...chips]; };
 }
 
 function getChips(panel) {
@@ -868,6 +917,8 @@ function getChips(panel) {
 }
 
 async function applyBulk(ids, operations) {
+    if(AppState.submitting) return false;
+    AppState.submitting=true;
     try {
         const res = await fetch("/admin/bulk-update", {
             method: "POST",
@@ -884,12 +935,10 @@ async function applyBulk(ids, operations) {
             toast(`${data.updated} item(ns) atualizado(s)`, "success");
         }
 
-        clearSelection();
-        await loadData();
+        clearSelection(); await loadData(); return true;
     } catch (e) {
-        console.error(e);
-        toast("Erro: " + e.message, "error");
-    }
+        console.error(e); toast("Erro: "+e.message,"error"); return false;
+    } finally { AppState.submitting=false; }
 }
 
 /* ========== Dup finder ========== */
@@ -916,8 +965,8 @@ function findDuplicates() {
                         <div style="font-size:.72rem;color:var(--text-dim);margin-bottom:6px;">NORMALIZADO: ${escapeHtml(normalize(g[0].nome))}</div>
                         ${g.map(i => `
                             <label class="filter-item" style="display:flex;gap:10px;align-items:center;">
-                                <input type="checkbox" class="dup-cb" value="${i.id}" checked>
-                                <img src="${escapeHtml(i.imagem_url || "")}" style="width:32px;height:44px;object-fit:cover;border-radius:4px;" onerror="this.style.display='none'">
+                                <input type="checkbox" class="dup-cb" value="${i.id}" data-group="${escapeHtml(normalize(g[0].nome))}">
+                                <img src="${escapeHtml(i.imagem_url || "")}" style="width:32px;height:44px;object-fit:cover;border-radius:4px;" onerror="this.onerror=null;this.style.display='none'">
                                 <span>#${i.id} · ${escapeHtml(i.nome)} <span style="color:var(--text-dim);font-size:.75rem;">(${escapeHtml(i.lista_nome)})</span></span>
                             </label>
                         `).join("")}
@@ -932,17 +981,19 @@ function findDuplicates() {
         </footer>
     `;
     overlay.classList.remove("hidden");
-
-    const close = () => { overlay.classList.add("hidden"); panel.innerHTML = ""; };
-    panel.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", close));
-    overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
-
-    panel.querySelector("#dup-delete")?.addEventListener("click", async () => {
-        const ids = Array.from(panel.querySelectorAll(".dup-cb:checked")).map(c => parseInt(c.value));
-        if (!ids.length) return;
-        if (!confirm(`Excluir ${ids.length} item(ns)?`)) return;
-        await applyBulk(ids, [{ type: "delete" }]);
-        close();
+    // Pré-marca apenas excedentes: mantém o primeiro de cada grupo.
+    dups.forEach(g=>g.slice(1).forEach(i=>{ const cb=panel.querySelector(`.dup-cb[value="${i.id}"]`); if(cb) cb.checked=true; }));
+    const close=bindModalClose(panel,overlay);
+    panel.querySelector("#dup-delete")?.addEventListener("click", async e => {
+        const checked=Array.from(panel.querySelectorAll(".dup-cb:checked"));
+        const ids=checked.map(c=>parseInt(c.value,10));
+        if(!ids.length) return toast("Selecione ao menos um duplicado","error");
+        for(const g of dups){ if(g.every(i=>ids.includes(i.id))) return toast("Mantenha ao menos um item de cada grupo","error"); }
+        if(!confirm(`Excluir ${ids.length} duplicado(s), mantendo um de cada grupo?`)) return;
+        e.currentTarget.disabled=true;
+        const ok=await applyBulk(ids,[{type:"delete"}]);
+        e.currentTarget.disabled=false;
+        if(ok) close();
     });
 }
 
@@ -961,22 +1012,23 @@ function exportSelectedJSON() {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = `itens-selecionados-${Date.now()}.json`;
-    a.click(); URL.revokeObjectURL(url);
+    a.href=url; a.download=`itens-selecionados-${Date.now()}.json`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
     toast(`${data.length} itens exportados`, "success");
 }
 
 /* ========== Init ========== */
 function init() {
     // Theme
-    const savedTheme = localStorage.getItem("admin-theme") || "dark";
-    if (savedTheme === "light") document.body.setAttribute("data-theme", "light");
-
-    $("#btn-theme").addEventListener("click", () => {
-        const isLight = document.body.getAttribute("data-theme") === "light";
-        document.body.setAttribute("data-theme", isLight ? "dark" : "light");
-        localStorage.setItem("admin-theme", isLight ? "dark" : "light");
+    let savedTheme="dark"; try{savedTheme=localStorage.getItem("admin-theme")||"dark";}catch{}
+    document.body.setAttribute("data-theme",savedTheme==="light"?"light":"dark");
+    const syncThemeIcon=()=>{ const light=document.body.getAttribute("data-theme")==="light"; $("#btn-theme").innerHTML=`<i class="fas fa-${light?"sun":"moon"}"></i>`; $("#btn-theme").setAttribute("aria-pressed",String(light)); };
+    syncThemeIcon();
+    $("#btn-theme").addEventListener("click",()=>{
+        const next=document.body.getAttribute("data-theme")==="light"?"dark":"light";
+        document.body.setAttribute("data-theme",next); try{localStorage.setItem("admin-theme",next);}catch{} syncThemeIcon();
     });
+    $("#btn-filters")?.addEventListener("click",()=>document.querySelector(".admin-sidebar")?.classList.toggle("open"));
 
     $("#btn-refresh").addEventListener("click", loadData);
     $("#btn-dup").addEventListener("click", findDuplicates);

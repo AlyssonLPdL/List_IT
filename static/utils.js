@@ -5,8 +5,38 @@ import {
 import { getAllTagsFlat } from './tagsSystem.js';
 import { showItems } from './lineManagement.js';
 
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+}
+function normalizeText(value) {
+    return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+function parseTags(tags) {
+    if (Array.isArray(tags)) return tags.map(t => String(t).trim()).filter(Boolean);
+    return String(tags ?? '').split(',').map(t => t.trim()).filter(Boolean);
+}
+function parseSinonimos(value) {
+    if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
+    if (value == null || value === '') return [];
+    const raw = String(value).trim();
+    try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(v => String(v).trim()).filter(Boolean);
+        if (parsed != null && parsed !== '') return [String(parsed).trim()].filter(Boolean);
+    } catch {}
+    return raw.split(/[,;|]/).map(v => v.trim().replace(/^[\["']+|[\]"']+$/g, '')).filter(Boolean);
+}
+function safeImageUrl(value, fallback='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa') {
+    const url = String(value ?? '').trim();
+    if (/^(https?:\/\/|data:image\/|\/static\/)/i.test(url)) return url;
+    return fallback;
+}
+
 // Função para extrair nome base e número romano (se houver)
 function extractBaseAndNumber(nome) {
+    nome = String(nome ?? '');
     const romanRegex = /\b(?:I{1,3}|IV|V?I{0,3}|IX|X{0,3})\b/;
     const match = nome.match(romanRegex);
     let numeroRomano = match ? match[0] : null;
@@ -22,7 +52,9 @@ function romanToDecimal(roman) {
 }
 
 // Função para configurar o ResizeObserver para ajustar altura dos containers
+let resizeObserverInstance=null;
 function initResizeObserver() {
+    if (resizeObserverInstance) return resizeObserverInstance;
     const resizeObserver = new ResizeObserver((entries) => {
         entries.forEach(entry => {
             if (entry.target === mainInfoContentId) {
@@ -30,7 +62,7 @@ function initResizeObserver() {
                 setTimeout(() => {
                     // Ajusta a altura do container de tags baseado no conteúdo principal
                     const mainInfoHeight = mainInfoContentId.offsetHeight;
-                    tagsContainerId.style.height = `${mainInfoHeight - 40}px`;
+                    tagsContainerId.style.height = `${Math.max(240, mainInfoHeight - 40)}px`;
                     
                     // Ajusta a altura do .tags-container-div para 85% da altura do container
                     const tagsContainerDiv = tagsContainerId.querySelector('.tags-container-div');
@@ -40,34 +72,30 @@ function initResizeObserver() {
                         tagsContainerDiv.style.maxHeight = `${containerHeight * 0.85}px`;
                         tagsContainerDiv.style.height = `${containerHeight * 0.85}px`; // Adiciona height também
                         
-                        // Debug: remove após verificar que funciona
-                        console.log('Alturas:', {
-                            container: containerHeight,
-                            tagsDiv: containerHeight * 0.85,
-                            computed: window.getComputedStyle(tagsContainerDiv).maxHeight
-                        });
                     }
                 }, 100);
             }
         });
     });
     
-    // Observa tanto o conteúdo principal quanto o container de tags
-    resizeObserver.observe(mainInfoContentId);
-    resizeObserver.observe(tagsContainerId);
+    if (mainInfoContentId) resizeObserver.observe(mainInfoContentId);
+    if (tagsContainerId) resizeObserver.observe(tagsContainerId);
+    resizeObserverInstance=resizeObserver;
+    return resizeObserver;
 }
 
 // Verificar preferência de tema ao carregar a página
 function initTheme() {
-    if (localStorage.getItem('darkTheme') === 'true') {
-        document.body.classList.add('dark-theme');
-        themeToggle.checked = true;
-    }
-
-    themeToggle.addEventListener('change', () => {
-        document.body.classList.toggle('dark-theme');
-        const isDark = document.body.classList.contains('dark-theme');
-        localStorage.setItem('darkTheme', isDark);
+    let saved = null;
+    try { saved = localStorage.getItem('darkTheme'); } catch {}
+    const isDark = saved === null
+        ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+        : saved === 'true';
+    document.body.classList.toggle('dark-theme', !!isDark);
+    if (themeToggle) themeToggle.checked = !!isDark;
+    themeToggle?.addEventListener('change', () => {
+        document.body.classList.toggle('dark-theme', themeToggle.checked);
+        try { localStorage.setItem('darkTheme', String(themeToggle.checked)); } catch {}
     });
 }
 
@@ -76,88 +104,32 @@ function applyFilter(linhas) {
 }
 
 function getEpisodeLabel(contentType) {
-    const ct = contentType.toLowerCase();
+    const ct = String(contentType ?? '').toLowerCase();
     if (ct === 'filme') return 'Filmes';
     if (['manga', 'manhwa', 'webtoon', 'novel'].includes(ct)) return 'Capítulos';
     return 'Episódio';
 }
 
 function getClasseExtra(item) {
-    if (item.tags.includes("Goat") &&
-        (item.tags.includes("Beijo") &&
-            item.tags.includes("Romance do bom") &&
-            (item.tags.includes("Namoro") || item.tags.includes("Casamento") || item.tags.includes("Noivado"))
-        )
-    ) {
-        return "BestLove";
-    }
-
-    if (item.tags.includes("Goat")) {
-        return "Goat";
-    }
-
-    if (item.status === "Cancelado") {
-        return "Cancelado";
-    }
-
-    if (
-        item.tags.includes("Beijo") &&
-        item.tags.includes("Romance do bom") &&
-        (item.tags.includes("Namoro") || item.tags.includes("Casamento") || item.tags.includes("Noivado"))
-    ) {
-        return "Love";
-    }
-
-    if (
-        item.tags.includes("Ecchi") &&
-        (item.tags.includes("Nudez") || item.tags.includes("Censurado")) &&
-        (
-            item.tags.includes("Incesto") ||
-            item.tags.includes("Sexo") ||
-            item.tags.includes("Yuri") ||
-            item.tags.includes("Vida Escolar") ||
-            item.tags.includes("Dormitorios") ||
-            (item.opiniao === "Mediano" ||
-                item.opiniao === "Ruim" ||
-                item.opiniao === "Horrivel")
-        )
-    ) {
-        // Retorna a classe "Putaria"
-        const classe = "Putaria";
-
-        // Verifica se é um Manwha
-        if (item.conteudo === "Manhwa") {
-            // Aguarda o DOM renderizar o elemento antes de aplicar o blur
-            setTimeout(() => {
-                const imageElement = document.querySelector(`.item-info[data-item-id="${item.id}"] .item-image img`);
-                if (imageElement) {
-                    imageElement.style.filter = "blur(5px)";
-                }
-            }, 0); // Executa após o próximo ciclo de renderização
-        }
-
-        return classe;
-    }
-
-    if (
-        item.tags.includes("Ação") &&
-        (
-            (
-                (item.opiniao === "Recomendo" || item.opiniao === "Muito Bom" || item.opiniao === "Bom" || item.opiniao === "Favorito") &&
-                item.tags.includes("Shounen") &&
-                !item.tags.includes("Dormitorio") &&
-                !(item.tags.includes("Fez Filho(s)") && item.tags.includes("Gravidez"))
-            )
-        )
-    ) {
-        return "Pika";
-    }
-
-    return "";
+    const tags = new Set(parseTags(item?.tags));
+    const has = (...names) => names.some(name => tags.has(name));
+    const romanceForte = has('Beijo') && has('Romance do bom') && has('Namoro', 'Casamento', 'Noivado');
+    if (has('Goat') && romanceForte) return 'BestLove';
+    if (has('Goat')) return 'Goat';
+    if (String(item?.status ?? '').trim() === 'Cancelado') return 'Cancelado';
+    if (romanceForte) return 'Love';
+    if (has('Ecchi') && has('Nudez', 'Censurado') && (
+        has('Incesto', 'Sexo', 'Yuri', 'Vida Escolar', 'Dormitorios') ||
+        ['Mediano', 'Ruim', 'Horrivel'].includes(String(item?.opiniao ?? '').trim())
+    )) return 'Putaria';
+    if (has('Ação', 'Shounen') && has('Ação') && has('Shounen') &&
+        ['Recomendo', 'Muito Bom', 'Bom', 'Favorito'].includes(String(item?.opiniao ?? '').trim()) &&
+        !has('Dormitorio', 'Dormitorios') && !(has('Fez Filho(s)') && has('Gravidez'))) return 'Pika';
+    return '';
 }
 
 function getStatusIcon(status) {
-    switch (status.toLowerCase()) {
+    switch (String(status ?? '').toLowerCase()) {
         case 'concluido':
             return '<i class="icon-concluido fas fa-check" title="Concluído"></i>';
         case 'assistir':
@@ -180,7 +152,7 @@ function getStatusIcon(status) {
 
 }
 function getOpiniaoIcon(opiniao) {
-    const opiniaoFormatada = opiniao.toLowerCase();
+    const opiniaoFormatada = String(opiniao ?? '').toLowerCase();
     switch (opiniaoFormatada) {
         case 'favorito':
             return '<i class="opiniao-favorito fas fa-star" title="Favorito" style="color:#ffe200;"></i>';
@@ -208,5 +180,6 @@ function getOpiniaoIcon(opiniao) {
 // Exportar funções utilitárias
 export {
     extractBaseAndNumber, romanToDecimal, initResizeObserver, initTheme,
-    applyFilter, getEpisodeLabel, getClasseExtra, getStatusIcon, getOpiniaoIcon, getAllTagsFlat
+    applyFilter, getEpisodeLabel, getClasseExtra, getStatusIcon, getOpiniaoIcon, getAllTagsFlat,
+    escapeHtml, normalizeText, parseTags, parseSinonimos, safeImageUrl
 };

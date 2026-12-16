@@ -1,77 +1,69 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>List-IT</title>
     <link rel="stylesheet" href="/static/styles.css" />
     <link
-      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
     <link
       rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"
     />
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   </head>
   <body>
     <div class="container">
       <!-- Sidebar fixa -->
       <aside class="sidebar">
-        <h2>List-IT</h2>
-        <label class="theme-switch">
-          <input type="checkbox" id="theme-toggle" />
-          <span class="slider round"></span>
-        </label>
-        <button class="btn" id="create-list-btn">Criar Lista</button>
-        <div class="sidebar-lists">
-          <!-- Listas serão exibidas aqui -->
+        <div class="brand-lockup">
+          <div class="brand-mark"><i class="fas fa-crown"></i></div>
+          <div><h2>List-IT</h2><p>Sua coleção, em outro nível</p></div>
         </div>
+        <div class="sidebar-actions">
+          <button class="btn" id="create-list-btn" type="button"><i class="fas fa-plus"></i> Criar Lista</button>
+          <a class="sidebar-admin-link" href="/admin"><i class="fas fa-wand-magic-sparkles"></i> Admin</a>
+          <label class="theme-switch" title="Alternar tema">
+            <input type="checkbox" id="theme-toggle" aria-label="Tema escuro" />
+            <span class="slider round"></span>
+          </label>
+        </div>
+        <div class="sidebar-section-label"><span>Suas listas</span><i class="fas fa-layer-group"></i></div>
+        <nav class="sidebar-lists" aria-label="Listas"></nav>
         <div class="tagsEspeciais">
-          <div class="tableExib tagBestLove">
-            <div class="BestLove exibicao"></div>
-            <p>BestLove</p>
-          </div>
-          <div class="tableExib tagGoat">
-            <div class="Goat exibicao"></div>
-            <p>Goat</p>
-          </div>
-          <div class="tableExib tagLove">
-            <div class="Love exibicao"></div>
-            <p>Love</p>
-          </div>
-          <div class="tableExib tagPika">
-            <div class="PikaExib exibicao"></div>
-            <p>Pika</p>
-          </div>
-          <div class="tableExib tagPutaria">
-            <div class="PutariaExib exibicao"></div>
-            <p>Putaria</p>
-          </div>
-          <div class="tableExib tagCancelado">
-            <div class="CanceladoExib exibicao"></div>
-            <p>Cancelado</p>
-          </div>
+          <div class="legend-title"><i class="fas fa-gem"></i> Classes especiais</div>
+          <div class="tableExib tagBestLove"><div class="BestLove exibicao"></div><p>BestLove</p></div>
+          <div class="tableExib tagGoat"><div class="Goat exibicao"></div><p>Goat</p></div>
+          <div class="tableExib tagLove"><div class="Love exibicao"></div><p>Love</p></div>
+          <div class="tableExib tagPika"><div class="PikaExib exibicao"></div><p>Pika</p></div>
+          <div class="tableExib tagPutaria"><div class="PutariaExib exibicao"></div><p>Putaria</p></div>
+          <div class="tableExib tagCancelado"><div class="CanceladoExib exibicao"></div><p>Cancelado</p></div>
         </div>
+        <p class="sidebar-shortcuts"><kbd>/</kbd> buscar &nbsp;·&nbsp; <kbd>←</kbd><kbd>→</kbd> navegar</p>
       </aside>
 
       <!-- Conteúdo principal -->
       <main class="main-content">
-        <h1>Bem-vindo!</h1>
-        <p>Selecione uma opção na barra lateral para começar.</p>
-        <div id="hatsune-miku_1">
-          <img src="/static/img/miku.png" alt="Hatsune Miku" />
-        </div>
+        <section class="welcome-hero">
+          <div class="welcome-copy">
+            <span class="welcome-kicker"><i class="fas fa-sparkles"></i> Biblioteca pessoal</span>
+            <h1>Anime, mangá e<br><em>suas relíquias.</em></h1>
+            <p>Escolha uma lista ao lado para explorar capas, tags, sequências e os títulos que estão esperando verificação.</p>
+            <div class="welcome-pills"><span><i class="fas fa-fire"></i> Para verificar</span><span><i class="fas fa-project-diagram"></i> Sequências</span><span><i class="fas fa-file-export"></i> Exportação</span></div>
+          </div>
+          <div id="hatsune-miku_1"><img src="/static/img/miku.png" alt="Hatsune Miku" onerror="this.style.display='none'" /></div>
+        </section>
       </main>
     </div>
 
     <!-- Modal para adicionar Lista -->
     <div id="modal" class="modal hidden">
       <div class="modal-content">
-        <span id="close-modal" class="close-btn">&times;</span>
+        <button type="button" id="close-modal" class="close-btn" aria-label="Fechar">&times;</button>
         <h2>Criar Lista</h2>
         <form id="list-form">
           <input
@@ -90,7 +82,7 @@
     <div id="line-modal" class="modal hidden">
       <div class="modal-content" id="mainInfoContent">
         <button type="button" id="close-line-modal">&times;</button>
-        <h2>Adicionar Linha</h2>
+        <h2 id="line-modal-title">Adicionar item</h2>
         <form id="line-form">
           <input type="text" id="line-name" placeholder="Nome" required />
 
@@ -123,7 +115,7 @@
             type="number"
             id="line-episode"
             placeholder="Episódio/Capítulo"
-            step="any"
+            step="any" min="0"
           />
 
           <select id="line-opinion">
@@ -137,7 +129,7 @@
             <option value="Não Vi">Não Vi</option>
           </select>
 
-          <button type="submit">Salvar Linha</button>
+          <button type="submit" id="line-submit-btn">Salvar Linha</button>
         </form>
       </div>
       <div class="tags-container" id="tags-container">
@@ -175,157 +167,80 @@
 
     <!-- Modal para testar imagem - Design melhorado -->
     <div id="image-test-modal" class="modal hidden">
-      <div class="modal-content" style="max-width: 800px; width: 90%">
+      <div class="modal-content">
         <div
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-            border-bottom: 2px solid var(--color-border, #e0e0e0);
-            padding-bottom: 15px;
-          "
+         
         >
-          <h2 style="margin: 0; display: flex; align-items: center; gap: 10px">
-            <i class="fas fa-image" style="color: #4a6fc5"></i>
+          <h2>
+            <i class="fas fa-image"></i>
             Testar Busca de Imagem
           </h2>
-          <span
+          <button type="button"
             class="close-btn"
-            id="close-image-test-modal"
-            style="
-              font-size: 28px;
-              cursor: pointer;
-              color: #999;
-              transition: color 0.3s;
-            "
+            id="close-image-test-modal" aria-label="Fechar"
+           
             >&times;</span
           >
         </div>
 
         <form
           id="image-test-form"
-          style="
-            display: flex;
-            gap: 12px;
-            flex-wrap: wrap;
-            align-items: flex-end;
-            margin-bottom: 20px;
-          "
+         
         >
-          <div style="flex: 2; min-width: 200px">
+          <div>
             <label
               for="test-image-name"
-              style="
-                display: block;
-                font-size: 14px;
-                font-weight: 600;
-                margin-bottom: 5px;
-                color: var(--color-text, #333);
-              "
+             
             >
-              <i class="fas fa-search" style="margin-right: 5px"></i> Título
+              <i class="fas fa-search"></i> Título
             </label>
             <input
               type="text"
               id="test-image-name"
               placeholder="Digite o nome do anime/mangá..."
               required
-              style="
-                width: 100%;
-                padding: 10px 14px;
-                border: 2px solid var(--color-border, #ddd);
-                border-radius: 8px;
-                font-size: 14px;
-                background: var(--color-input-bg, #fff);
-                color: var(--color-text, #333);
-                transition: border-color 0.3s;
-              "
+             
             />
           </div>
 
-          <div style="flex: 1; min-width: 140px">
+          <div>
             <label
               for="test-image-type"
-              style="
-                display: block;
-                font-size: 14px;
-                font-weight: 600;
-                margin-bottom: 5px;
-                color: var(--color-text, #333);
-              "
+             
             >
-              <i class="fas fa-tag" style="margin-right: 5px"></i> Tipo
+              <i class="fas fa-tag"></i> Tipo
             </label>
             <select
               id="test-image-type"
-              style="
-                width: 100%;
-                padding: 10px 14px;
-                border: 2px solid var(--color-border, #ddd);
-                border-radius: 8px;
-                font-size: 14px;
-                background: var(--color-input-bg, #fff);
-                color: var(--color-text, #333);
-                cursor: pointer;
-              "
+             
             >
               <option value="anime">📺 Anime</option>
               <option value="manga">📚 Manga</option>
             </select>
           </div>
 
-          <div style="flex: 0 0 auto">
+          <div>
             <button
               type="submit"
               class="btn"
-              style="
-                padding: 10px 30px;
-                background: linear-gradient(135deg, #4a6fc5, #6c8ef0);
-                color: white;
-                border: none;
-                border-radius: 8px;
-                font-weight: 600;
-                font-size: 14px;
-                cursor: pointer;
-                transition:
-                  transform 0.2s,
-                  box-shadow 0.2s;
-                white-space: nowrap;
-              "
+             
             >
-              <i class="fas fa-rocket" style="margin-right: 8px"></i> Buscar
+              <i class="fas fa-rocket"></i> Buscar
             </button>
           </div>
         </form>
 
         <div
           id="test-image-result"
-          style="
-            margin-top: 10px;
-            padding: 15px;
-            border-radius: 10px;
-            background: var(--color-bg-secondary, #f8f9fa);
-            min-height: 100px;
-            display: flex;
-            flex-wrap: wrap;
-            gap: 15px;
-            justify-content: center;
-            align-items: flex-start;
-          "
+         
         >
           <!-- Resultados aparecerão aqui -->
           <div
-            style="color: #999; text-align: center; padding: 30px; width: 100%"
+           
           >
             <i
               class="fas fa-image"
-              style="
-                font-size: 40px;
-                margin-bottom: 10px;
-                display: block;
-                opacity: 0.3;
-              "
+             
             ></i>
             <p>Busque por um título para ver as imagens disponíveis</p>
           </div>
@@ -397,8 +312,6 @@
         <p>Criado Imagem...</p>
       </div>
     </div>
-    <!-- CDN do html2canvas -->
-    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
     <script type="module" src="/static/main.js"></script>
   </body>
 </html>

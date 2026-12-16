@@ -5,7 +5,8 @@ import { exportItemAsImage } from './exportFunctions.js';
 import { initResizeObserver } from './utils.js';
 import {
     extractBaseAndNumber, romanToDecimal, applyFilter, getEpisodeLabel,
-    getClasseExtra, getStatusIcon, getOpiniaoIcon
+    getClasseExtra, getStatusIcon, getOpiniaoIcon, escapeHtml, normalizeText,
+    parseTags, parseSinonimos, safeImageUrl
 } from './utils.js';
 import { showHighlights } from './highlights.js';
 import { getSequenceButtons, refreshSequenceDisplay, showAddToSequenceModal } from './sequenceManagement.js';
@@ -25,23 +26,23 @@ let currentOrder = 'az';
 
 function sortLines(linhas, order) {
     if (order === 'az') {
-        return [...linhas].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' }));
+        return [...linhas].sort((a, b) => String(a.nome||'').localeCompare(String(b.nome||''), 'pt-BR', { sensitivity: 'base', numeric:true }) || Number(a.id)-Number(b.id));
     }
     if (order === 'za') {
-        return [...linhas].sort((a, b) => b.nome.localeCompare(a.nome, 'pt-BR', { sensitivity: 'base' }));
+        return [...linhas].sort((a, b) => String(b.nome||'').localeCompare(String(a.nome||''), 'pt-BR', { sensitivity: 'base', numeric:true }) || Number(a.id)-Number(b.id));
     }
     if (order === 'ep') {
-        return [...linhas].sort((a, b) => (parseInt(a.episodio) || 0) - (parseInt(b.episodio) || 0));
+        return [...linhas].sort((a, b) => (Number.parseFloat(a.episodio) || 0) - (Number.parseFloat(b.episodio) || 0) || String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'));
     }
     if (order === 'ep-desc') {
-        return [...linhas].sort((a, b) => (parseInt(b.episodio) || 0) - (parseInt(a.episodio) || 0));
+        return [...linhas].sort((a, b) => (Number.parseFloat(b.episodio) || 0) - (Number.parseFloat(a.episodio) || 0) || String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'));
     }
     if (order === 'opinion') {
         return [...linhas].sort((a, b) => {
             function getPriority(item) {
                 const classe = getClasseExtra(item);
                 const opiniao = (item.opiniao || '').trim();
-                if (classe === 'BestLove' && (item.tags || '').includes('Goat')) return 0;
+                if (classe === 'BestLove' && parseTags(item.tags).includes('Goat')) return 0;
                 if (classe === 'BestLove') return 1;
                 if (classe === 'Goat') return 2;
                 if (classe === 'Love' && opiniao === "Favorito") return 3;
@@ -49,7 +50,7 @@ function sortLines(linhas, order) {
                 const idx = opiniaoOrder.indexOf(opiniao);
                 return idx === -1 ? 99 : (4 + idx);
             }
-            return getPriority(a) - getPriority(b);
+            return getPriority(a) - getPriority(b) || String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR',{sensitivity:'base',numeric:true});
         });
     }
     return linhas;
@@ -138,11 +139,12 @@ async function corrigirItem(item) {
         try {
             const imgUrl = await fetchImageUrl(item.nome, tipo);
             if (imgUrl && !imgUrl.includes("placeholder")) {
-                await fetch(`/linhas/${item.id}/imagem`, {
+                const put = await fetch(`/linhas/${item.id}/imagem`, {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ imagem_url: imgUrl })
                 });
+                if (!put.ok) throw new Error('Falha ao salvar imagem');
                 console.log(`🖼️ Imagem salva para ${item.nome}`);
                 item.imagem_url = imgUrl; // Atualiza localmente
             }
@@ -152,7 +154,7 @@ async function corrigirItem(item) {
     }
 
     // 2) Verifica se precisa de detalhes (sinopse ou sinônimos)
-    const needsDetails = !item.sinopse || !Array.isArray(item.sinonimos) || item.sinonimos.length < 3;
+    const needsDetails = !item.sinopse || parseSinonimos(item.sinonimos).length < 3;
 
     if (needsDetails) {
         try {
@@ -169,7 +171,7 @@ async function corrigirItem(item) {
 
             // Só atualiza se vierem dados válidos
             if (det.sinopse && Array.isArray(det.sinonimos)) {
-                await fetch(`/linhas/${item.id}/details`, {
+                const put = await fetch(`/linhas/${item.id}/details`, {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -177,6 +179,7 @@ async function corrigirItem(item) {
                         sinonimos: det.sinonimos
                     })
                 });
+                if (!put.ok) throw new Error('Falha ao salvar detalhes');
                 console.log(`📘 Detalhes salvos para ${item.nome}`);
 
                 // Atualiza localmente
@@ -227,7 +230,8 @@ function buildTagFilterGroups(tagsFromList, sectionEl) {
             const row = document.createElement('div');
             row.className = 'tag-filter-affinity';
             groupTags.forEach(tag => {
-                const span = document.createElement('span');
+                const span = document.createElement('button');
+                span.type = 'button';
                 span.textContent = tag;
                 span.classList.add('filter-option');
                 span.dataset.value = tag;
@@ -262,10 +266,23 @@ function buildTagFilterGroups(tagsFromList, sectionEl) {
 // Função para exibir detalhes da lista e suas linhas
 async function showListDetails(lista) {
     initImageTestModal();
+    const req = ++state.listRequest;
     state.currentList = lista;
-
-    const response = await fetch(`/linhas/${lista.id}`);
-    const linhas = await response.json();
+    document.querySelectorAll('.sidebar-lists .list-item').forEach(el =>
+        el.classList.toggle('active', Number(el.dataset.listId) === Number(lista.id)));
+    mainContent.innerHTML = '<div class="lux-loading"><span></span><p>Carregando sua coleção…</p></div>';
+    let linhas;
+    try {
+        const response = await fetch(`/linhas/${lista.id}`);
+        if (!response.ok) throw new Error('Erro ao carregar itens');
+        linhas = await response.json();
+        if (!Array.isArray(linhas)) throw new Error('Resposta inválida');
+    } catch (e) {
+        if (req === state.listRequest) mainContent.innerHTML = '<div class="empty-state"><i class="fas fa-triangle-exclamation"></i><h3>Não foi possível carregar</h3><p>Tente selecionar a lista novamente.</p></div>';
+        return;
+    }
+    if (req !== state.listRequest) return;
+    linhas = linhas.map(item => ({ ...item, nome: String(item.nome ?? ''), tags: parseTags(item.tags).join(', '), sinonimos: parseSinonimos(item.sinonimos) }));
     window.__linhasAtuais = linhas;
 
     // Ordena as linhas utilizando funções utilitárias
@@ -291,7 +308,7 @@ async function showListDetails(lista) {
                     <div class="list-header-info">
                         <span class="list-badge"><i class="fas fa-layer-group"></i> Lista</span>
                         <div class="list-title-row">
-                            <h1 class="list-title">${lista.nome}</h1>
+                            <h1 class="list-title">${escapeHtml(lista.nome)}</h1>
                         </div>
                         <div class="list-header-meta">
                             <span class="meta-chip"><i class="fas fa-film"></i> <strong>${linhas.length}</strong> títulos</span>
@@ -300,7 +317,7 @@ async function showListDetails(lista) {
                                     <input type="checkbox" id="toggle-censure">
                                     <span class="slider"></span>
                                 </span>
-                                <span class="censure-label"></span>
+                                <span class="censure-label">Mostrar censurados</span>
                             </label>
                         </div>
                     </div>
@@ -317,6 +334,12 @@ async function showListDetails(lista) {
                     <button class="toolbar-btn" id="filter-toggle" type="button">
                         <i class="fas fa-sliders-h"></i>
                         <span>Filtros</span>
+                    </button>
+                    <button class="toolbar-btn hidden" id="clear-filters-btn" type="button" title="Limpar busca e filtros">
+                        <i class="fas fa-eraser"></i><span>Limpar</span><b id="active-filter-count"></b>
+                    </button>
+                    <button class="toolbar-btn" id="density-btn" type="button" title="Alternar densidade da grade">
+                        <i class="fas fa-table-cells-large"></i><span>Grade</span>
                     </button>
                     <div class="toolbar-divider"></div>
                     <button class="toolbar-btn toolbar-btn-primary" id="add-line-btn" type="button">
@@ -374,18 +397,18 @@ async function showListDetails(lista) {
             <div class="items-container">
                 <div class="items-grid">
                     ${linhas.length > 0 ? linhas.map(item => `
-                    <div class="item-card ${getClasseExtra(item)}" data-item-id="${item.id}">
+                    <div class="item-card ${escapeHtml(getClasseExtra(item))}" data-item-id="${item.id}" tabindex="0" role="button" aria-label="Abrir ${escapeHtml(item.nome)}">
                         <div class="item-card-cover">
-                            <img src="${item.imagem_url || 'https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa'}" alt="${item.nome}" loading="lazy">
+                            <img src="${escapeHtml(safeImageUrl(item.imagem_url))}" alt="" loading="lazy" onerror="this.onerror=null;this.src='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa'">
                             <div class="item-card-overlay"></div>
                             <div class="status-indicator">${getStatusIcon(item.status)}</div>
                             <div class="opinion-indicator">${getOpiniaoIcon(item.opiniao)}</div>
                         </div>
                         <div class="item-card-content">
-                            <h3 class="item-card-title">${item.nome}</h3>
+                            <h3 class="item-card-title">${escapeHtml(item.nome)}</h3>
                             <div class="item-card-info">
-                                <span class="info-ep"><i class="fas fa-hashtag"></i> ${item.episodio || '—'}</span>
-                                <span class="info-type">${item.conteudo || ''}</span>
+                                <span class="info-ep"><i class="fas fa-hashtag"></i> ${escapeHtml(item.episodio ?? '—')}</span>
+                                <span class="info-type">${escapeHtml(item.conteudo || '')}</span>
                             </div>
                         </div>
                     </div>
@@ -450,29 +473,24 @@ async function showListDetails(lista) {
         document.getElementById(btnId)?.addEventListener('click', () => {
             currentOrder = order;
             setActiveOrderButton(btnId);
-            // ⭐ reordena usando a lista filtrada atual (se existir) ou a completa
-            showItems(window.__itensVisiveis && window.__itensVisiveis.length
-                ? window.__itensVisiveis
-                : linhas);
+            filterItems(linhas, selected);
         });
     });
 
     const toggleCensure = document.getElementById('toggle-censure');
-    toggleCensure.addEventListener('change', () => applyFilter(linhas));
-
-    // Aplica o filtro inicial com base no estado do switch
-    applyFilter(linhas);
+    toggleCensure.addEventListener('change', () => filterItems(linhas, selected));
 
     const panel = document.getElementById('filter-panel');
-    const statuses = [...new Set(linhas.map(i => i.status))];
-    const conteudos = [...new Set(linhas.map(i => i.conteudo))];
-    const opinioes = [...new Set(linhas.map(i => i.opiniao))];
-    const allTags = linhas.flatMap(i => i.tags ? i.tags.split(',') : []);
+    const statuses = [...new Set(linhas.map(i => i.status).filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'pt-BR'));
+    const conteudos = [...new Set(linhas.map(i => i.conteudo).filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'pt-BR'));
+    const opinioes = [...new Set(linhas.map(i => i.opiniao).filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'pt-BR'));
+    const allTags = linhas.flatMap(i => parseTags(i.tags));
     const tags = [...new Set(allTags.map(t => t.trim()))].sort();
 
     const buildSection = (items, sectionEl) => {
         items.forEach(item => {
-            const span = document.createElement('span');
+            const span = document.createElement('button');
+            span.type = 'button';
             span.textContent = item;
             span.classList.add('filter-option');
             span.dataset.value = item;
@@ -501,10 +519,11 @@ async function showListDetails(lista) {
     };
 
     panel.addEventListener('click', e => {
-        if (!e.target.classList.contains('filter-option')) return;
-
-        const type = e.target.closest('.filter-section').dataset.type;
-        const value = e.target.dataset.value;
+        const option = e.target.closest('.filter-option');
+        if (!option) return;
+        e.target = option;
+        const type = option.closest('.filter-section').dataset.type;
+        const value = option.dataset.value;
         const sel = selected[type];
 
         // Ciclo de 4 estados: neutro → include → exclude → flexible → neutro
@@ -533,14 +552,61 @@ async function showListDetails(lista) {
         filterItems(linhas, selected);
     });
 
-    // Reaplica a lista quando o switch de Hentai muda
-    const filterToggle = document.getElementById('filter-toggle');
+    const uiKey = `listit-ui-${lista.id}`;
+    const saveUi = () => {
+        try { sessionStorage.setItem(uiKey, JSON.stringify({
+            search: document.getElementById('search-name')?.value || '',
+            censure: !!toggleCensure.checked, order: currentOrder,
+            filterOpen: !panel.classList.contains('hidden'),
+            selected: Object.fromEntries(Object.entries(selected).map(([k,v]) => [k, {
+                include:[...v.include], exclude:[...v.exclude], flexible:[...v.flexible]
+            }]))
+        })); } catch {}
+    };
+    window.__saveListUi = saveUi;
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(uiKey) || 'null');
+        if (saved) {
+            document.getElementById('search-name').value = saved.search || '';
+            toggleCensure.checked = !!saved.censure;
+            if (Object.values(orderHandlers).includes(saved.order)) currentOrder = saved.order;
+            if (saved.filterOpen) { panel.classList.remove('hidden'); document.getElementById('filter-toggle').classList.add('active'); }
+            for (const [type, groups] of Object.entries(saved.selected || {})) {
+                if (!selected[type]) continue;
+                for (const mode of ['include','exclude','flexible']) {
+                    (groups[mode] || []).forEach(value => {
+                        selected[type][mode].add(value);
+                        panel.querySelectorAll(`[data-type="${type}"] .filter-option`).forEach(el => {
+                            if (el.dataset.value === value) el.classList.add(mode === 'include' ? 'included' : mode === 'exclude' ? 'excluded' : 'flexible');
+                        });
+                    });
+                }
+            }
+        }
+    } catch {}
+    setActiveOrderButton(Object.entries(orderHandlers).find(([,o]) => o === currentOrder)?.[0] || 'order-az');
+    document.getElementById('clear-filters-btn').addEventListener('click', () => {
+        document.getElementById('search-name').value = '';
+        Object.values(selected).forEach(groups => Object.values(groups).forEach(set => set.clear()));
+        panel.querySelectorAll('.filter-option').forEach(el => el.classList.remove('included','excluded','flexible'));
+        filterItems(linhas, selected);
+    });
+    const densityBtn = document.getElementById('density-btn');
+    const applyDensity = () => {
+        let compact=false; try { compact=localStorage.getItem('listit-density')==='compact'; } catch {}
+        document.querySelector('.items-grid')?.classList.toggle('compact', compact);
+        densityBtn.classList.toggle('active', compact);
+    };
+    densityBtn.addEventListener('click', () => {
+        const compact = !document.querySelector('.items-grid')?.classList.contains('compact');
+        try { localStorage.setItem('listit-density', compact ? 'compact' : 'comfortable'); } catch {}
+        applyDensity();
+    });
+    applyDensity();
+    filterItems(linhas, selected);
 
     document.getElementById('add-line-btn').addEventListener('click', () => {
-        state.formMode = 'add';
-        lineForm.reset();
-        state.selectedTags = [];
-        updateSelectedTags();
+        resetLineForm('add');
         lineModal.classList.remove('hidden');
         lineModal.classList.add('show');
         initResizeObserver();
@@ -566,7 +632,7 @@ async function showListDetails(lista) {
     const freshExportConfirmBtn = exportConfirmBtn.cloneNode(true);
     exportConfirmBtn.parentNode.replaceChild(freshExportConfirmBtn, exportConfirmBtn);
     freshExportConfirmBtn.addEventListener('click', async () => {
-        const filename = document.getElementById('export-filename').value.trim() || 'Lista.xlsx';
+        let filename = (document.getElementById('export-filename').value.trim() || `${lista.nome || 'Lista'}.xlsx`).replace(/[\\/:*?"<>|]/g,'-'); if (!/\.xlsx$/i.test(filename)) filename += '.xlsx';
 
         const loaderModal = document.getElementById('export-loader-container');
         const progressBar = document.getElementById('export-progress');
@@ -593,12 +659,14 @@ async function showListDetails(lista) {
         };
 
         // fallback: usa itens visíveis se existirem, senão usa todas as linhas carregadas
-        const filtered = (window.__itensVisiveis && window.__itensVisiveis.length > 0)
-            ? window.__itensVisiveis
-            : (linhas && linhas.length > 0 ? sortLines(linhas, currentOrder) : []);
+const filtered = Array.isArray(window.__itensVisiveis) ? window.__itensVisiveis : [];
 
-        if (!filtered || filtered.length === 0) {
-            alert('Nada para exportar.');
+        if (!Object.values(opts).some(Boolean)) {
+            alert('Selecione ao menos uma coluna.');
+            loaderModal.classList.remove('show'); loaderModal.classList.add('hidden'); return;
+        }
+        if (!filtered.length) {
+            alert('Nada para exportar com os filtros atuais.');
             loaderModal.classList.remove('show');
             loaderModal.classList.add('hidden');
             return;
@@ -626,6 +694,11 @@ async function showListDetails(lista) {
             colorMap[item.id] = getRandomColor(); // ex: "AABBCC"
         }
 
+        if (typeof ExcelJS === 'undefined') {
+            alert('A biblioteca de exportação não carregou. Verifique sua conexão e tente novamente.');
+            loaderModal.classList.remove('show'); loaderModal.classList.add('hidden'); return;
+        }
+        try {
         const workbook = new ExcelJS.Workbook();
         const worksheet = workbook.addWorksheet('Export');
 
@@ -643,26 +716,25 @@ async function showListDetails(lista) {
 
         worksheet.columns = headerKeys.map(key => ({ header: key, key, width: 20 }));
 
+        const safeCell = v => typeof v === 'string' && /^[=+@-]/.test(v) ? `'${v}` : v;
         for (let item of filtered) {
             let sinopseText = item.sinopse || '';
-            const tags = item.tags ? item.tags.split(',').map(t => t.trim()) : [''];
+const tags = parseTags(item.tags).length ? parseTags(item.tags) : [''];
             const hex = colorMap[item.id]; // "AABBCC"
             const argb = `FF${hex}`; // ExcelJS espera ARGB de 8 chars
 
             for (let tag of tags) {
                 const rowData = {};
                 if (opts.id) rowData.ID = item.id;
-                if (opts.nome) rowData.Nome = item.nome;
-                if (opts.sinonimos) rowData.Sinonimos = Array.isArray(item.sinonimos)
-                    ? item.sinonimos.join('; ')
-                    : item.sinonimos || '';
-                if (opts.tag) rowData.Tag = tag;
-                if (opts.opiniao) rowData.Opinião = item.opiniao;
+                if (opts.nome) rowData.Nome = safeCell(item.nome);
+if (opts.sinonimos) rowData.Sinonimos = safeCell(parseSinonimos(item.sinonimos).join('; '));
+                if (opts.tag) rowData.Tag = safeCell(tag);
+                if (opts.opiniao) rowData.Opinião = safeCell(item.opiniao);
                 if (opts.episodio) rowData['Ep/Cap'] = item.episodio;
-                if (opts.status) rowData.Status = item.status;
-                if (opts.sinopse) rowData.Sinopse = sinopseText;
-                if (opts.conteudo) rowData.Conteudo = item.conteudo;
-                if (opts.image) rowData.Imagem = item.imagem_url || '';
+                if (opts.status) rowData.Status = safeCell(item.status);
+                if (opts.sinopse) rowData.Sinopse = safeCell(sinopseText);
+                if (opts.conteudo) rowData.Conteudo = safeCell(item.conteudo);
+                if (opts.image) rowData.Imagem = safeCell(item.imagem_url || '');
 
                 const excelRow = worksheet.addRow(rowData);
 
@@ -680,7 +752,7 @@ async function showListDetails(lista) {
             progressBar.value = Math.floor((current / total) * 100);
         }
 
-        const buffer = await workbook.xlsx.writeBuffer();
+const buffer = await workbook.xlsx.writeBuffer();
         const blob = new Blob([buffer], {
             type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         });
@@ -690,30 +762,28 @@ async function showListDetails(lista) {
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
         progressBar.value = 100;
-        loaderModal.classList.remove('show');
-        loaderModal.classList.add('hidden');
+        } catch (err) {
+            console.error(err); alert('Erro ao gerar a planilha.');
+        } finally {
+            loaderModal.classList.remove('show');
+            loaderModal.classList.add('hidden');
+        }
     });
     document.getElementById('search-name')
         .addEventListener('input', () => filterItems(linhas, selected));
 
-    addItemClickEvent(linhas);
-    showHighlights(lista);
+showHighlights(lista);
 }
 
 function filterItems(linhas, selected) {
-    const nameFilter = document.getElementById('search-name').value.toLowerCase().trim();
+    const nameFilter = normalizeText(document.getElementById('search-name')?.value);
 
     const filtered = linhas.filter(item => {
         if (nameFilter) {
-            const nomeMatch = item.nome.toLowerCase().includes(nameFilter);
-            let sinonimos = [];
-            if (Array.isArray(item.sinonimos)) sinonimos = item.sinonimos;
-            else if (typeof item.sinonimos === 'string') {
-                try { sinonimos = JSON.parse(item.sinonimos); } catch { sinonimos = []; }
-            }
-            const sinonimoMatch = sinonimos.some(s => typeof s === 'string' && s.toLowerCase().includes(nameFilter));
+            const nomeMatch = normalizeText(item.nome).includes(nameFilter);
+            const sinonimoMatch = parseSinonimos(item.sinonimos).some(s => normalizeText(s).includes(nameFilter));
             if (!nomeMatch && !sinonimoMatch) return false;
         }
 
@@ -730,7 +800,7 @@ function filterItems(linhas, selected) {
             }
         }
 
-        const itemTags = item.tags ? item.tags.split(',').map(t => t.trim()) : [];
+        const itemTags = parseTags(item.tags);
         const selTags = selected.tags;
         if (selTags) {
             const { include, exclude, flexible } = selTags;
@@ -744,37 +814,52 @@ function filterItems(linhas, selected) {
         return true;
     });
 
-    window.__itensVisiveis = filtered;
-    showItems(filtered);  // ⭐ showItems ordena por currentOrder
+    const showCensured = document.getElementById('toggle-censure')?.checked ?? false;
+    const visible = filtered.filter(item => showCensured || !parseTags(item.tags).includes('Hentai'));
+    const activeCount = (nameFilter ? 1 : 0) + Object.values(selected || {}).reduce((sum, groups) =>
+        sum + Object.values(groups).reduce((n,set)=>n+set.size,0), 0);
+    const clearBtn = document.getElementById('clear-filters-btn');
+    clearBtn?.classList.toggle('hidden', activeCount === 0);
+    const countEl = document.getElementById('active-filter-count');
+    if (countEl) countEl.textContent = activeCount ? String(activeCount) : '';
+    window.__saveListUi?.();
+    showItems(visible);
 }
 
 function showItems(linhas) {
     const showHentai = document.getElementById('toggle-censure')?.checked ?? false;
 
-    const filteredLinhas = (linhas || []).filter(item => {
-        const hasHentaiTag = item.tags?.split(',').some(tag => tag.trim() === 'Hentai') ?? false;
-        return showHentai || !hasHentaiTag;
-    });
+    const filteredLinhas = (linhas || []).filter(item =>
+        showHentai || !parseTags(item.tags).includes('Hentai'));
 
     // ⭐ Ordena SEMPRE pela ordem atual (não reseta com filtros)
     const sorted = sortLines(filteredLinhas, currentOrder);
 
     const listItemsContainer = document.querySelector('.items-grid');
     if (!listItemsContainer) return;
+    window.__itensVisiveis = sorted;
+    window.__itemsById = new Map(sorted.map(item => [Number(item.id), item]));
+    if (!sorted.length) {
+        listItemsContainer.innerHTML = '<div class="empty-state"><i class="fas fa-magnifying-glass"></i><h3>Nenhum título por aqui</h3><p>Ajuste a busca ou limpe os filtros.</p></div>';
+        const counter = document.getElementById('results-count-value');
+        if (counter) counter.textContent = '0';
+        addItemClickEvent(sorted);
+        return;
+    }
 
     listItemsContainer.innerHTML = sorted.map(item => `
-        <div class="item-card ${getClasseExtra(item)}" data-item-id="${item.id}">
+        <div class="item-card ${escapeHtml(getClasseExtra(item))}" data-item-id="${item.id}" tabindex="0" role="button" aria-label="Abrir ${escapeHtml(item.nome)}">
             <div class="item-card-cover">
-                <img src="${item.imagem_url || 'https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa'}" alt="${item.nome}" loading="lazy">
+                <img src="${escapeHtml(safeImageUrl(item.imagem_url))}" alt="" loading="lazy" onerror="this.onerror=null;this.src='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa'">
                 <div class="item-card-overlay"></div>
                 <div class="status-indicator">${getStatusIcon(item.status)}</div>
                 <div class="opinion-indicator">${getOpiniaoIcon(item.opiniao)}</div>
             </div>
             <div class="item-card-content">
-                <h3 class="item-card-title">${item.nome}</h3>
+                <h3 class="item-card-title">${escapeHtml(item.nome)}</h3>
                 <div class="item-card-info">
-                    <span class="info-ep"><i class="fas fa-hashtag"></i> ${item.episodio || '—'}</span>
-                    <span class="info-type">${item.conteudo || ''}</span>
+                    <span class="info-ep"><i class="fas fa-hashtag"></i> ${escapeHtml(item.episodio ?? '—')}</span>
+                    <span class="info-type">${escapeHtml(item.conteudo || '')}</span>
                 </div>
             </div>
         </div>
@@ -786,21 +871,29 @@ function showItems(linhas) {
     addItemClickEvent(sorted);
 }
 
-// Adicionar evento de clique às linhas usando delegação de eventos
 function addItemClickEvent(linhas) {
-    const listItemsContainer = document.querySelector('.items-grid');
-    listItemsContainer.addEventListener('click', (event) => {
-        const itemElement = event.target.closest('.item-card');
-        if (itemElement) {
-            const itemId = itemElement.getAttribute('data-item-id');
-            const item = linhas.find(i => i.id == itemId);
-            if (item) showItemDetails(item, linhas);
-        }
+    const container = document.querySelector('.items-grid');
+    if (!container) return;
+    container.__visibleItems = linhas;
+    if (container.dataset.bound === '1') return;
+    container.dataset.bound = '1';
+    const open = event => {
+        const card = event.target.closest('.item-card');
+        if (!card) return;
+        const visible = container.__visibleItems || [];
+        const item = visible.find(i => Number(i.id) === Number(card.dataset.itemId));
+        if (item) showItemDetails(item, visible, { source: 'grid' });
+    };
+    container.addEventListener('click', open);
+    container.addEventListener('keydown', event => {
+        if (!['Enter',' '].includes(event.key)) return;
+        if (!event.target.closest('.item-card')) return;
+        event.preventDefault(); open(event);
     });
 }
 
-async function fetchImageUrl(query, contentType) {
-    const apiUrl = `/search_image?q=${encodeURIComponent(query)}&type=${encodeURIComponent(contentType)}`;
+async function fetchImageUrl(query, contentType, rotate=false) {
+    const apiUrl = `/search_image?q=${encodeURIComponent(query)}&type=${encodeURIComponent(contentType)}${rotate ? '&rotate=1' : ''}`;
     try {
         const response = await fetch(apiUrl);
         const data = await response.json();
@@ -825,10 +918,10 @@ function bindSinopseButton(item) {
                 <button class="modal-close-btn" data-close><i class="fas fa-times"></i></button>
                 <header class="info-extra-header">
                     <span class="info-extra-badge"><i class="fas fa-book-open"></i> Sinopse</span>
-                    <h3>${item.nome}</h3>
+                    <h3>${escapeHtml(item.nome)}</h3>
                 </header>
                 <div class="info-extra-body">
-                    <p>${item.sinopse || 'Sinopse não disponível'}</p>
+                    <p>${escapeHtml(item.sinopse || 'Sinopse não disponível')}</p>
                 </div>
             </div>
         `;
@@ -839,40 +932,22 @@ function bindSinopseButton(item) {
     });
 }
 
-async function showItemDetails(item, navList = null) {
+async function showItemDetails(item, navList = null, navOptions = {}) {
     modalInfo.classList.remove('show');
     modalInfo.classList.remove('hidden');
     const reqId = ++state.detailsReq;
     // Use navList se for sequência, senão usa o contexto padrão
-    if (Array.isArray(navList) && navList.length > 0 && navList[0].ordem !== undefined) {
-        state.currentNavList = navList;
-    } else {
-        state.currentNavList = navList || (window.__ultimaChamadaLinhas || []);
-    }
+    const source = navOptions.source || (Array.isArray(navList) && navList[0]?.ordem !== undefined ? 'sequence' : 'grid');
+    state.currentNavSource = source;
+    state.currentNavColumns = navOptions.columns || (source === 'grid' ? gridColumnCount() : 1);
+    state.currentNavList = Array.isArray(navList) && navList.length ? [...navList] : [item];
+    if (!state.currentNavList.some(i => Number(i.id) === Number(item.id))) state.currentNavList = [item];
     state.allIds = state.currentNavList.map(i => i.id);
-    state.currentIdx = state.allIds.indexOf(item.id);
+    state.currentIdx = state.allIds.findIndex(id => Number(id) === Number(item.id));
     state.currentItem = item;
     modalInfo.dataset.currentItemId = String(item.id);
 
-    if (item && item.sinonimos) {
-        if (Array.isArray(item.sinonimos)) {
-            // ok
-        } else if (typeof item.sinonimos === 'string') {
-            const raw = item.sinonimos.trim();
-            try {
-                const parsed = JSON.parse(raw);
-                item.sinonimos = Array.isArray(parsed) ? parsed : [String(parsed)];
-            } catch (e) {
-                // fallback: separar por vírgula/; ou | e limpar espaços
-                item.sinonimos = raw.split(/[,;|]/).map(s => s.trim()).filter(Boolean);
-            }
-        } else {
-            // qualquer outro tipo -> transformar em string única
-            item.sinonimos = [String(item.sinonimos)];
-        }
-    } else {
-        item.sinonimos = [];
-    }
+    item.sinonimos = parseSinonimos(item.sinonimos);
 
     // Pegamos o nome do item anterior, se existir
 
@@ -913,7 +988,7 @@ async function showItemDetails(item, navList = null) {
             contentType = "anime";
     }
 
-    const imageUrl = item.imagem_url || await fetchImageUrl(item.nome, contentType);
+    const imageUrl = safeImageUrl(item.imagem_url || await fetchImageUrl(item.nome, contentType));
     if (reqId !== state.detailsReq) return;
     console.log("URL da imagem:", imageUrl);
 
@@ -929,10 +1004,10 @@ async function showItemDetails(item, navList = null) {
             const idx = itens.findIndex(i => String(i.id) === String(item.id));
             if (idx > 0) {
                 const prevName = itens[idx - 1].nome;
-                sequenciaInfo = `Sequência após <b>${prevName}</b>`;
+                sequenciaInfo = `Sequência após <b>${escapeHtml(prevName)}</b>`;
             } else if (idx === 0 && itens.length > 1) {
                 const nextName = itens[1].nome;
-                sequenciaInfo = `Primeira temporada, antes de <b>${nextName}</b>`;
+                sequenciaInfo = `Primeira temporada, antes de <b>${escapeHtml(nextName)}</b>`;
             }
             // Se for único na sequência, sequenciaInfo fica vazio
         }
@@ -940,13 +1015,6 @@ async function showItemDetails(item, navList = null) {
         console.warn('Erro ao buscar sequência:', e);
     }
     if (reqId !== state.detailsReq) return;
-
-    // --- normaliza e cria HTML seguro para os sinônimos ---
-    function escapeHtml(unsafe) {
-        return String(unsafe).replace(/[&<>"']/g, function (m) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
-        });
-    }
 
     let synonymsHtml = '';
 
@@ -982,11 +1050,14 @@ async function showItemDetails(item, navList = null) {
     let lastHighlightText = '';
     if (item.last_highlight) {
         const lastHighlightDate = new Date(item.last_highlight);
-        const now = new Date();
-        const diffMs = now - lastHighlightDate;
-        const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-        const diffHours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-        lastHighlightText = `Verificado à ${diffDays} dias e ${diffHours} horas`;
+        if (Number.isNaN(lastHighlightDate.getTime())) {
+            lastHighlightText = 'Data inválida';
+        } else {
+            const diffMs = Math.max(0, Date.now() - lastHighlightDate.getTime());
+            const diffDays = Math.floor(diffMs / 86400000);
+            const diffHours = Math.floor((diffMs % 86400000) / 3600000);
+            lastHighlightText = `Verificado há ${diffDays} dia(s) e ${diffHours} hora(s)`;
+        }
     }
 
     // ⭐ ADICIONE ESTA LINHA — declara hasSequence ANTES de usar
@@ -1033,7 +1104,7 @@ async function showItemDetails(item, navList = null) {
                 <div class="detail-field detail-field-full">
                     <span class="detail-field-label"><i class="fas fa-tags"></i> Tags</span>
                     <div class="detail-tags">
-                        ${(item.tags || '').split(',').map(t => t.trim()).filter(Boolean)
+                        ${parseTags(item.tags)
                             .map(t => `<span class="detail-tag">${escapeHtml(t)}</span>`).join('')
                             || '<span class="detail-muted">Nenhuma</span>'}
                     </div>
@@ -1108,7 +1179,7 @@ async function showItemDetails(item, navList = null) {
     modalPhoto.innerHTML = `
         <div class="photo-panel">
             <div class="photo-frame">
-                <img id="modalImage" src="${imageUrl}" alt="${escapeHtml(item.nome)}">
+                <img id="modalImage" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(item.nome)}" onerror="this.onerror=null;this.src='https://via.placeholder.com/300x450/1a1e28/6a7184?text=Sem+Capa'">
             </div>
             <div class="photo-actions">
                 <button id="showSynopsisBtn" class="photo-btn photo-btn-synopsis">
@@ -1145,7 +1216,7 @@ async function showItemDetails(item, navList = null) {
         freshBtn.addEventListener('click', () => {
             const list = Array.isArray(item.sinonimos) ? item.sinonimos : [];
             const content = list.length
-                ? list.map(s => `<div class="synonym-item">${s}</div>`).join('')
+                ? list.map(s => `<div class="synonym-item">${escapeHtml(s)}</div>`).join('')
                 : '<p class="detail-muted">Nenhum sinônimo disponível</p>';
 
             const m = document.createElement('div');
@@ -1155,7 +1226,7 @@ async function showItemDetails(item, navList = null) {
                     <button class="modal-close-btn" data-close><i class="fas fa-times"></i></button>
                     <header class="info-extra-header">
                         <span class="info-extra-badge info-extra-badge-accent"><i class="fas fa-tags"></i> Sinônimos</span>
-                        <h3>${item.nome}</h3>
+                        <h3>${escapeHtml(item.nome)}</h3>
                     </header>
                     <div class="info-extra-body synonyms-list">
                         ${content}
@@ -1232,6 +1303,8 @@ async function showItemDetails(item, navList = null) {
                 actionsPanel.querySelectorAll('.sequence-action').forEach(btn => {
                     btn.addEventListener('click', async (e) => {
                         e.stopPropagation();
+                        if (btn.disabled) return; btn.disabled = true;
+                        try {
                         if (btn.id === 'createSequence') {
                             const response = await fetch('/sequencias', {
                                 method: 'POST',
@@ -1241,12 +1314,14 @@ async function showItemDetails(item, navList = null) {
                                     descricao: `Sequência criada automaticamente para ${item.nome}`
                                 })
                             });
-                            const sequence = await response.json();
-                            await fetch(`/sequencias/${sequence.id}/itens`, {
+                            const sequence = await response.json().catch(()=>({}));
+                            if (!response.ok || !sequence.id) throw new Error('Erro ao criar sequência');
+                            const addRes = await fetch(`/sequencias/${sequence.id}/itens`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({ linha_id: item.id, ordem: 1 })
                             });
+                            if (!addRes.ok) throw new Error('Erro ao adicionar item à sequência');
                             await refreshSequenceDisplay(item.id);
                             actionsPanel.style.display = 'none';
                             freshBtn.classList.remove('active');
@@ -1259,12 +1334,17 @@ async function showItemDetails(item, navList = null) {
                         if (btn.id === 'deleteSequence') {
                             if (confirm('Tem certeza que deseja apagar esta sequência?')) {
                                 const sequences = await (await fetch(`/linhas/${item.id}/sequencias`)).json();
-                                await fetch(`/sequencias/${sequences.sequencias[0].id}`, { method: 'DELETE' });
+                                const seqId = sequences.sequencias?.[0]?.id;
+                                if (!seqId) return;
+                                const delRes = await fetch(`/sequencias/${seqId}`, { method: 'DELETE' });
+                                if (!delRes.ok) throw new Error('Erro ao apagar sequência');
                                 await refreshSequenceDisplay(item.id);
                                 actionsPanel.style.display = 'none';
                                 freshBtn.classList.remove('active');
                             }
                         }
+                        } catch (err) { console.error(err); alert(err.message || 'Erro na sequência.'); }
+                        finally { btn.disabled = false; }
                     });
                 });
             }
@@ -1288,7 +1368,7 @@ async function showItemDetails(item, navList = null) {
 
         try {
             for (let i = 0; i < maxAttempts; i++) {
-                const url = await fetchImageUrl(nomes, tipo);
+                const url = await fetchImageUrl(nomes, tipo, true);
                 if (!url.includes("via.placeholder.com") && url !== currentUrl && !urls.includes(url)) {
                     urls.push(url);
                 }
@@ -1298,9 +1378,9 @@ async function showItemDetails(item, navList = null) {
         }
 
         // Sempre cria/abre o modal, mesmo que urls.length === 0
-        let selector = document.querySelector('.image-selector-modal');
-        if (!selector) {
-            selector = document.createElement('div');
+        document.querySelector('.image-selector-modal')?.remove();
+        const selector = document.createElement('div');
+        {
             selector.className = 'image-selector-modal';
             selector.innerHTML = `
                 <div class="image-selector-content">
@@ -1325,14 +1405,16 @@ async function showItemDetails(item, navList = null) {
                 img.src = url;
                 img.style.cursor = 'pointer';
                 img.addEventListener('click', async () => {
-                    document.getElementById('modalImage').src = url;
-                    await fetch(`/linhas/${item.id}/imagem`, {
+                    const put = await fetch(`/linhas/${item.id}/imagem`, {
                         method: "PUT",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ imagem_url: url })
                     });
-                    document.body.removeChild(selector);
-                    alert("Imagem atualizada!");
+                    if (!put.ok) { alert('Erro ao atualizar imagem.'); return; }
+                    item.imagem_url = url;
+                    document.getElementById('modalImage').src = url;
+                    document.querySelector(`.item-card[data-item-id="${item.id}"] img`)?.setAttribute('src', url);
+                    selector.remove();
                 });
                 listDiv.appendChild(img);
             });
@@ -1344,6 +1426,7 @@ async function showItemDetails(item, navList = null) {
         // Atualizar por link customizado dentro do seletor
         selector.querySelector('#submitCustomImage').addEventListener('click', async () => {
             const newUrl = selector.querySelector('#customImageUrl').value.trim();
+                if (!/^https?:\/\//i.test(newUrl)) { alert('Cole um link http/https válido.'); return; }
             if (newUrl) {
                 const resp = await fetch('/update_image_url', {
                     method: 'POST',
@@ -1353,8 +1436,8 @@ async function showItemDetails(item, navList = null) {
                 if (resp.ok) {
                     item.imagem_url = newUrl; // Atualiza o objeto em memória
                     document.getElementById('modalImage').src = newUrl;
-                    document.body.removeChild(selector);
-                    alert("Imagem atualizada!");
+                    document.querySelector(`.item-card[data-item-id="${item.id}"] img`)?.setAttribute('src', newUrl);
+                    selector.remove();
                 } else {
                     alert("Erro ao atualizar imagem!");
                 }
@@ -1363,11 +1446,11 @@ async function showItemDetails(item, navList = null) {
 
         // Fechar o modal se clicar no "×" ou fora do conteúdo
         selector.querySelector('.image-selector-close').addEventListener('click', () => {
-            document.body.removeChild(selector);
+            selector.remove();
         });
         selector.addEventListener('click', e => {
             if (e.target === selector) {
-                document.body.removeChild(selector);
+                selector.remove();
             }
         });
     });
@@ -1378,7 +1461,7 @@ async function showItemDetails(item, navList = null) {
     const fresh = delBtn.cloneNode(true);
     delBtn.replaceWith(fresh);
     // registra só **uma** vez
-    fresh.addEventListener('click', () => deleteLine(item.id), { once: true });
+    fresh.addEventListener('click', () => deleteLine(item.id));
 
     document.getElementById('editLineButton').addEventListener('click', () => openEditModal(item));
 
@@ -1392,17 +1475,21 @@ async function showItemDetails(item, navList = null) {
         }, 300);
     }
 
-    // Clicar fora do conteúdo do modal
-    modalInfo.addEventListener('click', (e) => {
+    // Clicar fora do conteúdo do modal (uma única vez)
+    if (modalInfo.dataset.outsideBound !== '1') {
+      modalInfo.dataset.outsideBound = '1';
+      modalInfo.addEventListener('click', (e) => {
         const isOutside =
             !e.target.closest('.modal-content') &&
             !e.target.closest('#modal-photo') &&
             !e.target.closest('#modal-sequence') &&
             !e.target.closest('.sequence-search-modal');
         if (isOutside) {
-            fecharModalInfo();
+            modalInfo.classList.remove('show');
+            modalInfo.classList.add('hidden');
         }
-    });
+      });
+    }
 
     document.querySelectorAll('.clickable-title').forEach(title => {
         title.addEventListener('click', () => {
@@ -1516,141 +1603,134 @@ function createActionButtons(item, lineElement) {
     bindExportButton(item, exportBtn);
 }
 
+function gridColumnCount() {
+    const cards = [...document.querySelectorAll('.items-grid .item-card')];
+    if (cards.length < 2) return 1;
+    const firstTop = cards[0].offsetTop;
+    const count = cards.filter(card => Math.abs(card.offsetTop - firstTop) < 4).length;
+    return Math.max(1, count);
+}
 function openItemByIndex(idx) {
     if (idx < 0 || idx >= state.allIds.length) return;
-    const nextItemId = state.allIds[idx];
-    const nextItem = state.currentNavList.find(i => i.id === nextItemId);
-    if (nextItem) showItemDetails(nextItem, state.currentNavList);
+    const nextItem = state.currentNavList[idx];
+    if (nextItem) showItemDetails(nextItem, state.currentNavList, {
+        source: state.currentNavSource,
+        columns: state.currentNavSource === 'grid' ? gridColumnCount() : 1
+    });
 }
 
 function handleModalArrowNav(e) {
     if (!modalInfo.classList.contains('show')) return;
-    if (["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) {
+    if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (document.querySelector('.media-select-modal, .image-selector-modal, .sequence-search-modal, .info-extra-modal, .template-preview-modal')) return;
+    const step = state.currentNavSource === 'grid' ? gridColumnCount() : 1;
+    if (["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
         e.preventDefault();
         if (e.key === "ArrowRight") openItemByIndex(state.currentIdx + 1);
         if (e.key === "ArrowLeft") openItemByIndex(state.currentIdx - 1);
-        if (e.key === "ArrowDown") openItemByIndex(state.currentIdx + 5);
-        if (e.key === "ArrowUp") openItemByIndex(state.currentIdx - 5);
+        if (e.key === "ArrowDown") openItemByIndex(state.currentIdx + step);
+        if (e.key === "ArrowUp") openItemByIndex(state.currentIdx - step);
+        if (e.key === "Home") openItemByIndex(0);
+        if (e.key === "End") openItemByIndex(state.allIds.length - 1);
     }
+    if (e.key === 'Escape') { modalInfo.classList.remove('show'); modalInfo.classList.add('hidden'); }
 }
 document.addEventListener('keydown', handleModalArrowNav);
 
 
-// Abrir modal de edição
-function openEditModal(item) {
-    modalInfo.classList.add('hidden');
-    state.formMode = 'edit';
-    state.currentEditingId = item.id;
-
-    document.getElementById('line-name').value = item.nome;
-    document.getElementById('line-content').value = item.conteudo;
-    document.getElementById('line-status').value = item.status;
-    document.getElementById('line-episode').value = item.episodio;
-    document.getElementById('line-opinion').value = item.opiniao;
-
-    state.selectedTags = item.tags ? item.tags.split(",") : [];
+function resetLineForm(mode='add') {
+    state.formMode = mode;
+    state.currentEditingId = null;
+    state.selectedMedia = null;
+    state.selectedTags = [];
+    lineForm.reset();
     updateSelectedTags();
+    document.getElementById('selected-media-preview')?.classList.add('hidden');
+    ['selected-imagem-url'].forEach(id => { const el=document.getElementById(id); if(el) el.value=''; });
+    lineForm.querySelectorAll('input[type="hidden"]').forEach(el => { el.value = el.name === 'sinonimos' ? '[]' : ''; });
+    const submit = document.getElementById('line-submit-btn') || lineForm.querySelector('[type="submit"]');
+    if (submit) { submit.disabled=false; submit.textContent = mode === 'edit' ? 'Salvar Alterações' : 'Salvar Linha'; }
+    const title = document.getElementById('line-modal-title');
+    if (title) title.textContent = mode === 'edit' ? 'Editar item' : 'Adicionar item';
+    const search = document.getElementById('tags-search-input');
+    if (search) search.value='';
+}
 
-    document.querySelector('button[type="submit"]').textContent = 'Salvar Alterações';
+function openEditModal(item) {
+    modalInfo.classList.remove('show');
+    modalInfo.classList.add('hidden');
+    resetLineForm('edit');
+    state.currentEditingId = item.id;
+    document.getElementById('line-name').value = item.nome || '';
+    document.getElementById('line-content').value = item.conteudo || 'Anime';
+    document.getElementById('line-status').value = item.status || 'Assistir';
+    document.getElementById('line-episode').value = item.episodio ?? '';
+    document.getElementById('line-opinion').value = item.opiniao || 'Não Vi';
+    state.selectedTags = [...new Set(parseTags(item.tags))];
+    updateSelectedTags();
+    setupAddFormSearch();
     lineModal.classList.remove('hidden');
     lineModal.classList.add('show');
-    setTimeout(() => { initResizeObserver(); showAllTags(); setupTagsSearch(); }, 100);
+    setTimeout(() => { initResizeObserver(); showAllTags(); setupTagsSearch(); }, 50);
 }
 
-// Atualizar uma linha
-async function updateLine(itemId) {
-    const updatedItem = {
-        nome: document.getElementById('line-name').value,
+function linePayload() {
+    const episodeRaw = document.getElementById('line-episode').value.trim();
+    return {
+        nome: document.getElementById('line-name').value.trim(),
         conteudo: document.getElementById('line-content').value,
         status: document.getElementById('line-status').value,
-        episodio: document.getElementById('line-episode').value,
+        episodio: episodeRaw === '' ? null : Number(episodeRaw),
         opiniao: document.getElementById('line-opinion').value,
-        tags: state.selectedTags.join(", ")
+        tags: [...new Set(state.selectedTags.map(t=>String(t).trim()).filter(Boolean))].join(', ')
     };
+}
 
+async function updateLine(itemId) {
+    const payload = linePayload();
+    if (!payload.nome) { document.getElementById('line-name').focus(); return; }
+    if (payload.episodio !== null && (!Number.isFinite(payload.episodio) || payload.episodio < 0)) { alert('Episódio/capítulo inválido.'); return; }
+    const submit = document.getElementById('line-submit-btn');
+    if (submit?.disabled) return; if (submit) submit.disabled=true;
     try {
         const response = await fetch(`/linhas/${itemId}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(updatedItem),
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
         });
-
-        const result = await response.json();
-        console.log(result);
-        alert(result.message || 'Erro ao editar a linha.');
-
-        // ⭐ RESTAURAR: buscar linhas atualizadas
-        const updatedLinesResponse = await fetch(`/linhas/${state.currentList.id}`);
-        const updatedLines = await updatedLinesResponse.json();
-
-        showItems(updatedLines);
-
-        // Resetar formulário e modo
-        state.formMode = 'add';
-        state.currentEditingId = null;
-        lineForm.reset();
-        state.selectedTags = [];
-        updateSelectedTags();
-        lineModal.classList.add('hidden');
+        const result = await response.json().catch(()=>({}));
+        if (!response.ok) throw new Error(result.error || result.erro || 'Erro ao editar a linha.');
+        lineModal.classList.remove('show'); lineModal.classList.add('hidden');
+        resetLineForm('add');
+        if (state.currentList) await showListDetails(state.currentList);
     } catch (error) {
-        console.error('Erro:', error);
-        alert('Erro ao atualizar a linha.');
-    }
+        alert(error.message || 'Erro ao atualizar a linha.');
+    } finally { if (submit) submit.disabled=false; }
 }
 
-// Criar uma nova linha
 async function createNewLine() {
+    if (!state.currentList?.id) { alert('Selecione uma lista primeiro.'); return; }
+    const payload = linePayload();
+    if (!payload.nome) { document.getElementById('line-name').focus(); return; }
+    if (payload.episodio !== null && (!Number.isFinite(payload.episodio) || payload.episodio < 0)) { alert('Episódio/capítulo inválido.'); return; }
     const picked = state.selectedMedia;
-
     const newLine = {
-        lista_id: state.currentList.id,
-        nome: document.getElementById('line-name').value,
-        tags: state.selectedTags.join(', '),
-        conteudo: document.getElementById('line-content').value,
-        status: document.getElementById('line-status').value,
-        episodio: document.getElementById('line-episode').value,
-        opiniao: document.getElementById('line-opinion').value,
-        // ⭐ NOVOS: envia a seleção do modal
-        imagem_url: picked?.image_url || '',
-        sinopse:    picked?.description || '',
-        sinonimos:  picked?.synonyms || []
+        lista_id: state.currentList.id, ...payload,
+        imagem_url: picked?.image_url || '', sinopse: picked?.description || '', sinonimos: picked?.synonyms || []
     };
-
+    const submit = document.getElementById('line-submit-btn');
+    if (submit?.disabled) return; if (submit) submit.disabled=true;
     try {
         const response = await fetch('/linhas', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newLine),
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newLine)
         });
-        if (!response.ok) throw new Error('Erro ao salvar linha');
-        const newItem = await response.json();
-
-        // ⭐ Só faz auto-search se o usuário NÃO escolheu nada no modal
-        if (!picked) {
-            await corrigirItem({
-                id: newItem.id,
-                nome: newItem.nome,
-                conteudo: newLine.conteudo
-            });
-        }
-
-        // Reset
-        state.selectedMedia = null;
-        state.formMode = 'add';
-        lineForm.reset();
-        state.selectedTags = [];
-        updateSelectedTags();
-        lineModal.classList.add('hidden');
-
-        // Esconde preview / limpa hidden
-        document.getElementById('selected-media-preview')?.classList.add('hidden');
-        const hImg = document.getElementById('selected-imagem-url');
-        if (hImg) hImg.value = '';
-
-        showListDetails(state.currentList);
+        const newItem = await response.json().catch(()=>({}));
+        if (!response.ok) throw new Error(newItem.error || newItem.erro || 'Erro ao salvar linha');
+        if (!picked) await corrigirItem({ id:newItem.id, nome:newItem.nome || payload.nome, conteudo:payload.conteudo });
+        lineModal.classList.remove('show'); lineModal.classList.add('hidden');
+        resetLineForm('add');
+        await showListDetails(state.currentList);
     } catch (error) {
-        console.error('Erro:', error);
-    }
+        alert(error.message || 'Erro ao salvar linha.');
+    } finally { if (submit) submit.disabled=false; }
 }
 
 // ============================================================================
@@ -1670,7 +1750,7 @@ async function showMediaSelectionModal(query, contentType) {
                 `/search_images?q=${encodeURIComponent(query)}&type=${encodeURIComponent(contentType)}`
             );
             const data = await resp.json();
-            results = data.results || [];
+            if (!resp.ok) throw new Error(data.error || 'Erro na busca'); results = Array.isArray(data.results) ? data.results : [];
         } catch (e) {
             console.error('[search] erro:', e);
             alert('Erro ao buscar na AniList. Veja o console.');
@@ -1693,7 +1773,7 @@ async function showMediaSelectionModal(query, contentType) {
                 <header class="media-select-header">
                     <div>
                         <h3><i class="fas fa-search"></i> Escolha um resultado</h3>
-                        <p>${results.length} resultado(s) para <strong>"${query}"</strong> — tipo <strong>${contentType}</strong></p>
+                        <p>${results.length} resultado(s) para <strong>"${escapeHtml(query)}"</strong> — tipo <strong>${escapeHtml(contentType)}</strong></p>
                     </div>
                     <button type="button" class="media-select-close" title="Fechar">✕</button>
                 </header>
@@ -1701,13 +1781,13 @@ async function showMediaSelectionModal(query, contentType) {
                     ${results.map((r, i) => `
                         <button type="button" class="media-select-card" data-index="${i}">
                             <div class="media-select-cover">
-                                <img src="${r.image_url}" alt="${r.title_romaji || 'Sem título'}" loading="lazy">
+                                <img src="${escapeHtml(safeImageUrl(r.image_url))}" alt="" loading="lazy">
                             </div>
                             <div class="media-select-info">
-                                <strong class="media-select-title">${r.title_romaji || r.title_english || '(sem título)'}</strong>
+                                <strong class="media-select-title">${escapeHtml(r.title_romaji || r.title_english || '(sem título)')}</strong>
                                 ${r.title_english && r.title_english !== r.title_romaji
-                                    ? `<span class="media-select-sub">${r.title_english}</span>` : ''}
-                                ${r.format ? `<span class="media-select-format">${r.format}</span>` : ''}
+                                    ? `<span class="media-select-sub">${escapeHtml(r.title_english)}</span>` : ''}
+                                ${r.format ? `<span class="media-select-format">${escapeHtml(r.format)}</span>` : ''}
                             </div>
                         </button>
                     `).join('')}
@@ -1717,10 +1797,14 @@ async function showMediaSelectionModal(query, contentType) {
         document.body.appendChild(modal);
 
         // ---- 3) Fechar / selecionar ----
+        let settled=false;
         const close = (result) => {
-            modal.remove();
-            resolve(result);
+            if (settled) return; settled=true;
+            document.removeEventListener('keydown', esc);
+            modal.remove(); resolve(result);
         };
+        const esc = e => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', esc);
         modal.querySelector('.media-select-close').addEventListener('click', () => close(null));
         modal.querySelector('.media-select-overlay').addEventListener('click', () => close(null));
 
@@ -1808,8 +1892,16 @@ function setupAddFormSearch() {
         preview.classList.add('hidden');
     });
 
+    const invalidate = () => {
+        if (!state.selectedMedia) return;
+        state.selectedMedia = null; hiddenImg.value=''; hiddenSin.value='[]'; hiddenSip.value='';
+        preview.classList.add('hidden');
+    };
+    nameField.addEventListener('input', invalidate);
+    document.getElementById('line-content')?.addEventListener('change', invalidate);
     // ---------- Abrir modal ----------
     searchBtn.addEventListener('click', async () => {
+        if (searchBtn.disabled) return; searchBtn.disabled=true;
         const q = nameField.value.trim();
         if (!q) {
             alert('Digite um nome primeiro.');
@@ -1821,11 +1913,12 @@ function setupAddFormSearch() {
         const conteudoField = document.getElementById('line-content')
                            || lineForm.querySelector('[name="conteudo"]');
         let tipo = (conteudoField?.value || 'anime').toLowerCase();
-        if (tipo === 'filme') tipo = 'anime';
-        if (!['anime', 'manga'].includes(tipo)) tipo = 'anime';
+        tipo = ['anime','filme'].includes(tipo) ? 'anime' : 'manga';
 
         console.log('[search-anilist] buscando:', q, '→ tipo', tipo);
-        const picked = await showMediaSelectionModal(q, tipo);
+        let picked;
+        try { picked = await showMediaSelectionModal(q, tipo); }
+        finally { searchBtn.disabled=false; }
         if (!picked) return;
 
         state.selectedMedia = picked;
@@ -1883,34 +1976,27 @@ function setupAddFormSearch() {
     document.head.appendChild(st);
 })();
 
-// Excluir linha
+let deletingLine=false;
 async function deleteLine(lineId) {
-    if (!confirm("Tem certeza que deseja excluir esta linha?")) return;
+    if (deletingLine || !confirm('Tem certeza que deseja excluir este item?')) return;
+    deletingLine=true;
     try {
         const response = await fetch(`/linhas/${lineId}`, { method: 'DELETE' });
-        if (!response.ok) throw new Error('Erro ao excluir linha');
-        modalInfo.classList.add('hidden');
-        showListDetails(state.currentList);
-    } catch (error) {
-        console.error('Erro:', error);
-    }
+        if (!response.ok) throw new Error('Erro ao excluir item');
+        modalInfo.classList.remove('show'); modalInfo.classList.add('hidden');
+        if (state.currentList) await showListDetails(state.currentList);
+    } catch (error) { alert(error.message || 'Erro ao excluir item.'); }
+    finally { deletingLine=false; }
 }
-// Função para lidar com o envio do formulário de linha
 function handleFormSubmit(event) {
     event.preventDefault();
-    if (state.formMode === 'edit') {
-        updateLine(state.currentEditingId);
-    } else {
-        createNewLine();
-    }
+    if (state.formMode === 'edit') updateLine(state.currentEditingId);
+    else createNewLine();
 }
-
-// Configura o evento de submissão do formulário de linha
 lineForm.removeEventListener('submit', handleFormSubmit);
 lineForm.addEventListener('submit', handleFormSubmit);
-
-document.addEventListener('showItemDetails', (e) => {
-    showItemDetails(e.detail.item, e.detail.navList);
+document.addEventListener('showItemDetails', e => {
+    showItemDetails(e.detail.item, e.detail.navList, e.detail.navOptions || { source:'sequence', columns:1 });
 });
 
 export {
@@ -1921,5 +2007,6 @@ export {
     bindSinopseButton,
     bindExportButton,
     bindPreviewButton,
-    createActionButtons
+    createActionButtons,
+    resetLineForm
 };

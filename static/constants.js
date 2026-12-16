@@ -33,6 +33,11 @@ export const state = {
     allIds: [],
     currentIdx: 0,
     currentNavList: [],
+    currentNavColumns: 1,
+    currentNavSource: 'grid',
+    currentItem: null,
+    selectedMedia: null,
+    listRequest: 0,
     detailsReq: 0
 };
 

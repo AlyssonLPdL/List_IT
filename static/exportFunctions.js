@@ -1,6 +1,6 @@
 import { refreshSequenceDisplay } from './sequenceManagement.js';
 import { bindSinopseButton } from './lineManagement.js';
-import { getEpisodeLabel } from './utils.js';
+import { getEpisodeLabel, escapeHtml, parseTags, safeImageUrl } from './utils.js';
 
 // ---------------------------- HELPERS ----------------------------
 function getExportType(item) {
@@ -226,15 +226,11 @@ function smartTagOrganization(tags, containerWidth, maxRows = 7) {
 function generateTemplateHTML(item, forcedType = null) {
     const type = forcedType ?? getExportType(item);
 
-    const tagsArray = item.tags
-        ? item.tags.split(',').map(tag => tag.trim()).filter(Boolean)
-        : [];
+const tagsArray = parseTags(item.tags);
 
     // Adiciona cache buster para evitar reuso de imagens cacheadas
     const cb = Date.now() + '_' + Math.random().toString(16).slice(2);
-    const imageUrl = item.imagem_url && item.imagem_url.trim() 
-        ? item.imagem_url 
-        : null;
+    const imageUrl = /^https?:\/\//i.test(String(item.imagem_url||'').trim()) ? String(item.imagem_url).trim() : null;
     const coverUrl = imageUrl
         ? `/proxy_image?url=${encodeURIComponent(imageUrl)}&cb=${cb}`
         : 'https://via.placeholder.com/180x250/667eea/ffffff?text=Sem+Capa';
@@ -249,9 +245,7 @@ function generateTemplateHTML(item, forcedType = null) {
         const sinopseSafe = sinopse || ' '; // mantém o bloco “vivo”
 
         // tags texto simples
-        const tagsArray = item.tags
-            ? item.tags.split(',').map(t => t.trim()).filter(Boolean)
-            : [];
+const tagsArray = parseTags(item.tags);
         const tagsText = tagsArray.length ? tagsArray.join(', ') : '';
 
         return `
@@ -262,38 +256,38 @@ function generateTemplateHTML(item, forcedType = null) {
 
             <!-- Capa (mantive onde já estava) -->
             <div class="manga-cover">
-                <img src="${coverUrl}" alt="Capa" crossorigin="anonymous" />
+                <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous" />
             </div>
 
             <!-- BLOCO DIREITA (Nome + Sinopse) -->
             <div class="manga-right">
                 <h2 class="manga-title">
-                <span class="manga-title-text">${item.nome}</span>
+                <span class="manga-title-text">${escapeHtml(item.nome)}</span>
                 </h2>
 
                 <p class="manga-sinopse">
-                <span class="manga-sinopse-text">${sinopseSafe}</span>
+                <span class="manga-sinopse-text">${escapeHtml(sinopseSafe)}</span>
                 </p>
             </div>
 
             <!-- INFOS (estilo “anime”: label + value) -->
             <div class="manga-infos">
-                <div class="manga-info"><span class="lbl">Tipo:</span> <span class="val">${item.conteudo ?? ''}</span></div>
-                <div class="manga-info"><span class="lbl">${getEpisodeLabel(item.conteudo)}:</span> <span class="val">${item.episodio ?? ''}</span></div>
-                <div class="manga-info"><span class="lbl">Status:</span> <span class="val">${item.status ?? ''}</span></div>
-                <div class="manga-info"><span class="lbl">Nota:</span> <span class="val">${item.opiniao ?? ''}</span></div>
+                <div class="manga-info"><span class="lbl">Tipo:</span> <span class="val">${escapeHtml(item.conteudo ?? '')}</span></div>
+                <div class="manga-info"><span class="lbl">${getEpisodeLabel(item.conteudo)}:</span> <span class="val">${escapeHtml(item.episodio ?? '')}</span></div>
+                <div class="manga-info"><span class="lbl">Status:</span> <span class="val">${escapeHtml(item.status ?? '')}</span></div>
+                <div class="manga-info"><span class="lbl">Nota:</span> <span class="val">${escapeHtml(item.opiniao ?? '')}</span></div>
             </div>
 
             <!-- TAGS (texto puro, separado por vírgula) -->
             <div class="manga-tags">
                 <span class="lbl">Tags:</span>
-                <span class="val">${tagsText}</span>
+                <span class="val">${escapeHtml(tagsText)}</span>
             </div>
 
             <!-- SINONIMOS -->
             <div class="manga-sinonimos">
                 <span class="lbl">Sinônimo:</span>
-                <span class="val">${getSmartSinonimo(item.nome, item.sinonimos)}</span>
+                <span class="val">${escapeHtml(getSmartSinonimo(item.nome, item.sinonimos))}</span>
             </div>
 
             <style>
@@ -458,7 +452,7 @@ function generateTemplateHTML(item, forcedType = null) {
         ">
         ${organizedTagsAnime.flat().map(t => `
         <span class="tag-chip" style="display:inline-block;">
-            ${t.text}
+            ${escapeHtml(t.text)}
         </span>
         `).join('')}
         </div>
@@ -486,7 +480,7 @@ function generateTemplateHTML(item, forcedType = null) {
                 
                 <!-- Capa (3x4) -->
                 <div style="width:auto;height:280px;border-radius:10px;overflow:hidden;box-shadow:0 8px 20px rgba(0,0,0,0.45);flex:0 0 auto;">
-                <img src="${coverUrl}" alt="Capa" crossorigin="anonymous"
+                <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous"
                     style="width:100%;height:100%;object-fit:cover;">
                 </div>
 
@@ -496,7 +490,7 @@ function generateTemplateHTML(item, forcedType = null) {
                     <!-- Nome (sem faixa laranja) -->
                     <div style="padding:10px 12px;border-radius:10px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.12);">
                         <div style="font-size:16px;font-weight:800;color:#fff;line-height:1.15;overflow:hidden;text-overflow:ellipsis;">
-                        ${item.nome}
+                        ${escapeHtml(item.nome)}
                         </div>
                     </div>
 
@@ -504,19 +498,19 @@ function generateTemplateHTML(item, forcedType = null) {
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                         <div class="info-box">
                         <div class="info-label">Status</div>
-                        <div class="info-value">${item.status ?? ''}</div>
+                        <div class="info-value">${escapeHtml(item.status ?? '')}</div>
                         </div>
                         <div class="info-box">
                         <div class="info-label">Eps</div>
-                        <div class="info-value">${item.episodio ?? ''}</div>
+                        <div class="info-value">${escapeHtml(item.episodio ?? '')}</div>
                         </div>
                         <div class="info-box">
                         <div class="info-label">Conteúdo</div>
-                        <div class="info-value">${item.conteudo ?? ''}</div>
+                        <div class="info-value">${escapeHtml(item.conteudo ?? '')}</div>
                         </div>
                         <div class="info-box">
                         <div class="info-label">Opinião</div>
-                        <div class="info-value">${item.opiniao ?? ''}</div>
+                        <div class="info-value">${escapeHtml(item.opiniao ?? '')}</div>
                         </div>
                     </div>
 
@@ -538,7 +532,7 @@ function generateTemplateHTML(item, forcedType = null) {
                 Sinônimo
                 </div>
                 <div style="font-size:11px;color:rgba(255,255,255,0.85);">
-                ${getSmartSinonimo(item.nome, item.sinonimos)}
+                ${escapeHtml(getSmartSinonimo(item.nome, item.sinonimos))}
                 </div>
             </div>
 
@@ -547,7 +541,7 @@ function generateTemplateHTML(item, forcedType = null) {
         <!-- SIDEBAR (direita) -->
         <div style="width:222px;flex:0 0 auto;height:450px;padding:12px;border-radius:4px;box-shadow:0 10px 25px rgba(0,0,0,0.35);display:flex;flex-direction:column;min-height:0;">
           <div style="margin-top:55px;font-size:11px;line-height:1.25;color:rgba(255,255,255,0.88);overflow:hidden;display:-webkit-box;-webkit-line-clamp:18;-webkit-box-orient:vertical;">
-            ${sinopseSafe}
+            ${escapeHtml(sinopseSafe)}
           </div>
         </div>
 
@@ -597,7 +591,10 @@ function generateTemplateHTML(item, forcedType = null) {
 }
 
 // ---------------------------- EXPORTAÇÃO ----------------------------
+let exportingImage=false;
 async function exportItemAsImage(item, forcedType = null) {
+    if (exportingImage) return false;
+    exportingImage=true;
     const loader = document.getElementById('imageCreatorLoader');
     let exportCard = null;
     if (loader) loader.style.display = 'flex';
@@ -634,7 +631,7 @@ async function exportItemAsImage(item, forcedType = null) {
 
         exportCard.innerHTML = generateTemplateHTML(item, forcedType);
 
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await waitForImages(exportCard, 8000);
 
         // Força recarregamento agressivo de todas as imagens
         const allImages = Array.from(exportCard.querySelectorAll('img'));
@@ -655,14 +652,13 @@ async function exportItemAsImage(item, forcedType = null) {
             }
         });
 
-        await new Promise(resolve => setTimeout(resolve, 800));
+        await waitForImages(exportCard, 8000);
 
         // Aguarda todas as imagens carregarem completamente
         await Promise.all(
             Array.from(exportCard.querySelectorAll('img')).map(img => {
                 if (!img.src) return Promise.resolve();
                 return new Promise(resolve => {
-                    img.crossOrigin = 'anonymous';
                     if (img.complete && img.naturalWidth > 0) {
                         resolve();
                     } else {
@@ -676,7 +672,7 @@ async function exportItemAsImage(item, forcedType = null) {
             })
         );
 
-        await new Promise(resolve => setTimeout(resolve, 1500));
+        await document.fonts?.ready;
 
         if (typeof htmlToImage === 'undefined') {
             throw new Error('Biblioteca html-to-image não carregada');
@@ -704,19 +700,21 @@ async function exportItemAsImage(item, forcedType = null) {
         link.href = dataUrl;
 
         const suffix = (forcedType ?? getExportType(item)) === 'anime' ? '_anime' : '_manga';
-        link.download = `${item.nome.replace(/\s+/g, '_')}${suffix}_card.png`;
+        link.download = `${String(item.nome||'item').replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,'_').slice(0,120)}${suffix}_card.png`;
 
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
 
-        refreshSequenceDisplay();
         bindSinopseButton(item);
+        return true;
 
     } catch (error) {
         console.error('Erro na exportação com html-to-image:', error);
         alert('Erro ao exportar imagem: ' + error.message);
+        return false;
     } finally {
+        exportingImage=false;
         if (exportCard) {
             exportCard.remove();
         }
@@ -729,7 +727,7 @@ let currentPreviewModal = null;
 
 function showTemplatePreview(item) {
     if (currentPreviewModal) {
-        document.body.removeChild(currentPreviewModal);
+        currentPreviewModal.remove();
         currentPreviewModal = null;
     }
 
@@ -744,7 +742,7 @@ function showTemplatePreview(item) {
       <div class="preview-container">
         <div class="preview-header">
           <div style="display:flex;flex-direction:column;gap:10px;">
-            <h3 style="margin:0;color:white;font-size:1.4rem;font-weight:600;">Preview: ${item.nome}</h3>
+            <h3 style="margin:0;color:white;font-size:1.4rem;font-weight:600;">Preview: ${escapeHtml(item.nome)}</h3>
 
             <!-- seletor -->
             <div class="template-switch">
@@ -758,7 +756,7 @@ function showTemplatePreview(item) {
         </div>
 
         <div class="preview-body">
-          <div id="preview-content" data-template="auto" style="width:800px;height:490px;">
+          <div id="preview-content" data-template="auto" style="width:${autoType === 'anime' ? 850 : 800}px;height:490px;">
             ${generateTemplateHTML(item, null)}
           </div>
         </div>
@@ -862,7 +860,7 @@ function showTemplatePreview(item) {
     const closePreviewBtn = document.getElementById('closePreviewBtn');
     const closeModal = () => {
         if (currentPreviewModal) {
-            document.body.removeChild(currentPreviewModal);
+            currentPreviewModal.remove();
             currentPreviewModal = null;
         }
     };
@@ -880,8 +878,8 @@ function showTemplatePreview(item) {
 
     // Definir larguras diferentes por template
     const templateWidths = {
-        'auto': '800px',
-        'anime': '855px',
+        'auto': autoType === 'anime' ? '850px' : '800px',
+        'anime': '850px',
         'manga': '800px'
     };
 
@@ -900,10 +898,11 @@ function showTemplatePreview(item) {
 
     radios.forEach(r => r.addEventListener('change', rerender));
 
-    document.getElementById('exportFromPreviewBtn').addEventListener('click', async () => {
-        const forced = getForced();
-        await exportItemAsImage(item, forced);
-        closeModal();
+    document.getElementById('exportFromPreviewBtn').addEventListener('click', async e => {
+        const btn=e.currentTarget; if(btn.disabled)return; btn.disabled=true;
+        const ok=await exportItemAsImage(item, getForced());
+        btn.disabled=false;
+        if(ok) closeModal();
     });
 
     previewModal.addEventListener('click', (e) => {
@@ -912,12 +911,7 @@ function showTemplatePreview(item) {
         }
     });
 
-    const handleEscape = (e) => {
-        if (e.key === 'Escape') {
-            closeModal();
-            document.removeEventListener('keydown', handleEscape);
-        }
-    };
+const handleEscape = e => { if (e.key === 'Escape') closeModal(); };
     document.addEventListener('keydown', handleEscape);
 }
 
