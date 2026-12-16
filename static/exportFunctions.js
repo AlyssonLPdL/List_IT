@@ -104,11 +104,41 @@ function getSmartSinonimo(nome, sinonimosData, threshold = 0.82) {
     return s1;
 }
 
+// Placeholder embutido: funciona offline e nunca bloqueia a exportação.
+const SEM_CAPA = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><defs>' +
+    '<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#2a2138"/><stop offset="1" stop-color="#0d0b14"/></linearGradient></defs>' +
+    '<rect width="600" height="900" fill="url(#g)"/>' +
+    '<text x="300" y="440" font-family="Arial" font-size="42" font-weight="bold" fill="#f3d98b" text-anchor="middle">LIST-IT</text>' +
+    '<text x="300" y="492" font-family="Arial" font-size="26" fill="#cfc6dd" text-anchor="middle">Sem capa</text></svg>');
+
+// Escolhe tags que cabem no card; o restante vira "+N" em vez de estourar o layout.
+function pickTags(tagsArray, maxTags, maxChars) {
+    const tags = [];
+    let used = 0;
+    for (const tag of tagsArray) {
+        if (tags.length >= maxTags) break;
+        if (tags.length && used + tag.length > maxChars) break;
+        tags.push(tag);
+        used += tag.length + 4;
+    }
+    return { tags, extraTags: Math.max(0, tagsArray.length - tags.length), used };
+}
+
+// Sinônimo idêntico ao título não acrescenta nada e só ocupa uma linha do card.
+function visibleSinonimo(item) {
+    const sinonimo = getSmartSinonimo(item.nome, item.sinonimos);
+    return similarityRatio(item.nome, sinonimo) >= 0.98 ? '' : sinonimo;
+}
+
 // Função auxiliar para aguardar carregamento de imagens
 function waitForImages(container, timeout = 10000) {
     const images = Array.from(container.querySelectorAll('img'));
     const promises = images.map(img => {
         if (!img.src) return Promise.resolve();
+
+        if (img.complete) return Promise.resolve();
 
         return new Promise(resolve => {
             let resolved = false;
@@ -119,7 +149,7 @@ function waitForImages(container, timeout = 10000) {
             img.addEventListener('error', () => {
                 console.warn('Erro ao carregar imagem:', img.src);
                 if (img.alt === 'Capa' || img.classList.contains('cover-image')) {
-                    img.src = 'https://via.placeholder.com/180x250/667eea/ffffff?text=Capa+Não+Disponível';
+                    img.src = SEM_CAPA;
                 }
                 onDone();
             }, { once: true });
@@ -221,27 +251,39 @@ function smartTagOrganization(tags, containerWidth, maxRows = 7) {
     return rows;
 }
 
+function snapshotItem(item) {
+    return {
+        ...item,
+        tags: Array.isArray(item?.tags) ? [...item.tags] : item?.tags,
+        sinonimos: Array.isArray(item?.sinonimos) ? [...item.sinonimos] : item?.sinonimos,
+    };
+}
+
 // ---------------------------- TEMPLATE ----------------------------
 // forcedType: null | 'anime' | 'manga'
-function generateTemplateHTML(item, forcedType = null) {
+function generateTemplateHTML(rawItem, forcedType = null) {
+    const item = snapshotItem(rawItem);
     const type = forcedType ?? getExportType(item);
 
 const tagsArray = parseTags(item.tags);
 
     // Adiciona cache buster para evitar reuso de imagens cacheadas
     const cb = Date.now() + '_' + Math.random().toString(16).slice(2);
-    const imageUrl = /^https?:\/\//i.test(String(item.imagem_url||'').trim()) ? String(item.imagem_url).trim() : null;
-    const coverUrl = imageUrl
-        ? `/proxy_image?url=${encodeURIComponent(imageUrl)}&cb=${cb}`
-        : 'https://via.placeholder.com/180x250/667eea/ffffff?text=Sem+Capa';
+    const rawCover = String(item.imagem_url || '').trim();
+    const coverUrl = /^https?:\/\//i.test(rawCover)
+        ? `/proxy_image?url=${encodeURIComponent(rawCover)}&cb=${cb}`
+        : (/^(\/static\/|data:image\/)/i.test(rawCover) ? rawCover : SEM_CAPA);
 
     // -------- TEMPLATE ANIME (streaming/player) --------
     if (type === 'anime') {
-        const sinopse = (item.sinopse || '').replace(/<[^>]*>/g, '').trim();
-        const sinonimo = getSmartSinonimo(item.nome, item.sinonimos);
+        const sinopse = String(item.sinopse || '').replace(/<[^>]*>/g, '').trim();
+        const sinonimo = visibleSinonimo(item);
         const episodeLabel = getEpisodeLabel(item.conteudo);
-        const tags = tagsArray.slice(0, 8);
-        const extraTags = Math.max(0, tagsArray.length - tags.length);
+        const { tags, extraTags, used: tagChars } = pickTags(tagsArray, 8, 72);
+        const titleLength = String(item.nome || '').length;
+        const titleSize = titleLength <= 34 ? 48 : titleLength <= 62 ? 41 : 35;
+        const sinopseLines = (titleLength > 62 || tagChars > 52) ? 2
+            : (titleLength > 34 || tagChars > 40) ? 3 : 4;
         return `
         <div class="template-container anime-card" style="width:960px;height:540px;position:relative;overflow:hidden;background:#07070d;color:#fff;font-family:Inter,Arial,sans-serif;">
           <img src="${escapeHtml(coverUrl)}" alt="" crossorigin="anonymous" style="position:absolute;inset:-36px;width:calc(100% + 72px);height:calc(100% + 72px);object-fit:cover;filter:blur(28px) saturate(1.25);opacity:.62;">
@@ -259,26 +301,26 @@ const tagsArray = parseTags(item.tags);
             </div>
           </header>
 
-          <main style="position:absolute;left:44px;top:96px;width:560px;z-index:3;">
-            <div style="display:flex;align-items:center;gap:9px;margin-bottom:13px;">
-              <span style="padding:5px 9px;border-radius:5px;background:#e50914;font-size:11px;font-weight:900;letter-spacing:.12em;">▶ AGORA</span>
+          <main style="position:absolute;left:44px;top:82px;width:560px;z-index:3;">
+            <div style="display:flex;align-items:center;gap:9px;margin-bottom:10px;">
+              <span style="padding:6px 10px;border-radius:5px;background:#e50914;white-space:nowrap;line-height:1;flex:none;font-size:11px;font-weight:900;letter-spacing:.12em;">▶ AGORA</span>
               <span style="color:#f3d98b;font-size:12px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;">${escapeHtml(item.conteudo || 'Obra')}</span>
               <span style="color:rgba(255,255,255,.68);font-size:12px;font-weight:700;">${escapeHtml(item.status || '')}</span>
             </div>
-            <h1 style="margin:0;font-size:49px;line-height:.98;letter-spacing:-.035em;font-weight:900;text-shadow:0 8px 34px rgba(0,0,0,.65);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
-            ${sinonimo ? `<p style="margin:11px 0 0;color:rgba(255,255,255,.72);font-size:14px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:19px;">
+            <h1 style="margin:0;font-size:${titleSize}px;line-height:1.06;letter-spacing:-.03em;padding-bottom:4px;font-weight:900;text-shadow:0 8px 34px rgba(0,0,0,.65);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
+            ${sinonimo ? `<p style="margin:8px 0 0;color:rgba(255,255,255,.72);line-height:1.25;font-size:14px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">
               <span class="stream-chip">★ ${escapeHtml(item.opiniao || 'Sem opinião')}</span>
               <span class="stream-chip">${escapeHtml(episodeLabel)} ${escapeHtml(item.episodio ?? '—')}</span>
               <span class="stream-chip">${escapeHtml(item.status || '—')}</span>
             </div>
-            <p style="margin:18px 0 0;width:520px;color:rgba(255,255,255,.88);font-size:14.5px;line-height:1.48;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 3px 16px rgba(0,0,0,.7);">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
-            <div style="display:flex;align-items:center;gap:11px;margin-top:23px;">
-              <span style="height:46px;padding:0 24px;border-radius:10px;display:inline-flex;align-items:center;gap:10px;background:#fff;color:#111;font-size:16px;font-weight:900;box-shadow:0 14px 32px rgba(0,0,0,.35);">▶ Continuar</span>
-              <span style="height:46px;padding:0 19px;border-radius:10px;display:inline-flex;align-items:center;gap:9px;background:rgba(255,255,255,.17);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(12px);font-size:15px;font-weight:800;">＋ Minha lista</span>
-              <span style="width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.22);font-size:19px;">♡</span>
+            <p style="margin:14px 0 0;width:520px;color:rgba(255,255,255,.88);font-size:14.5px;line-height:1.48;display:-webkit-box;-webkit-line-clamp:${sinopseLines};-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 3px 16px rgba(0,0,0,.7);">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
+            <div style="display:flex;align-items:center;gap:11px;margin-top:18px;">
+              <span style="height:44px;padding:0 24px;white-space:nowrap;line-height:1;flex:none;border-radius:10px;display:inline-flex;align-items:center;gap:10px;background:#fff;color:#111;font-size:16px;font-weight:900;box-shadow:0 14px 32px rgba(0,0,0,.35);">▶ Continuar</span>
+              <span style="height:44px;padding:0 19px;white-space:nowrap;line-height:1;flex:none;border-radius:10px;display:inline-flex;align-items:center;gap:9px;background:rgba(255,255,255,.17);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(12px);font-size:15px;font-weight:800;">＋ Minha lista</span>
+              <span style="width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.22);font-size:19px;">♡</span>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:20px;width:545px;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:14px;width:545px;">
               ${tags.map(t=>`<span class="stream-tag">${escapeHtml(t)}</span>`).join('')}
               ${extraTags?`<span class="stream-tag">+${extraTags}</span>`:''}
             </div>
@@ -287,14 +329,14 @@ const tagsArray = parseTags(item.tags);
           <footer style="position:absolute;left:34px;right:34px;bottom:22px;z-index:4;">
             <div style="height:5px;border-radius:999px;background:rgba(255,255,255,.28);overflow:hidden;"><div style="width:68%;height:100%;border-radius:999px;background:#e50914;box-shadow:0 0 16px rgba(229,9,20,.8);"></div></div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;color:rgba(255,255,255,.9);">
-              <div style="display:flex;align-items:center;gap:19px;font-size:19px;"><span>▶</span><span>↺</span><span>↻</span><span style="font-size:13px;font-weight:800;">${escapeHtml(episodeLabel)} ${escapeHtml(item.episodio ?? '—')}</span></div>
+              <div style="display:flex;align-items:center;gap:19px;font-size:19px;"><span>▶</span><span>↺</span><span>↻</span><span style="font-size:13px;font-weight:800;white-space:nowrap;line-height:1;">${escapeHtml(episodeLabel)} ${escapeHtml(item.episodio ?? '—')}</span></div>
               <div style="display:flex;align-items:center;gap:18px;font-size:17px;"><span style="font-size:12px;font-weight:900;letter-spacing:.08em;">HD</span><span>▣</span><span>⛶</span></div>
             </div>
           </footer>
           <style>
             .template-container *{box-sizing:border-box} img{display:block}
-            .stream-chip{padding:7px 11px;border-radius:999px;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(10px);font-size:12.5px;font-weight:800}
-            .stream-tag{padding:5px 9px;border-radius:999px;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.18);color:rgba(255,255,255,.9);font-size:11px;font-weight:750}
+            .stream-chip{white-space:nowrap;line-height:1;flex:none;padding:8px 12px;border-radius:999px;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(10px);font-size:12.5px;font-weight:800}
+            .stream-tag{white-space:nowrap;line-height:1;flex:none;padding:6px 10px;border-radius:999px;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.18);color:rgba(255,255,255,.9);font-size:11px;font-weight:750}
           </style>
         </div>`;
     }
@@ -302,11 +344,14 @@ const tagsArray = parseTags(item.tags);
     // -------- TEMPLATE MANGA/MANHWA (livro + quadrinhos) --------
     if (type === 'manga') {
         const backgroundUrl = '/static/img/card-Manga.png';
-        const sinopse = (item.sinopse || '').replace(/<[^>]*>/g, '').trim();
-        const sinonimo = getSmartSinonimo(item.nome, item.sinonimos);
+        const sinopse = String(item.sinopse || '').replace(/<[^>]*>/g, '').trim();
+        const sinonimo = visibleSinonimo(item);
         const episodeLabel = getEpisodeLabel(item.conteudo);
-        const tags = tagsArray.slice(0, 9);
-        const extraTags = Math.max(0, tagsArray.length - tags.length);
+        const { tags, extraTags, used: tagChars } = pickTags(tagsArray, 9, 92);
+        const titleLength = String(item.nome || '').length;
+        const titleSize = titleLength <= 22 ? 42 : titleLength <= 40 ? 35 : 31;
+        const sinopseLines = (titleLength > 40 || tagChars > 68) ? 4
+            : (titleLength > 22 || tagChars > 48) ? 5 : 6;
         return `
         <div class="template-container manga-card" style="width:980px;height:600px;position:relative;overflow:hidden;background:transparent;color:#2b2118;font-family:Inter,Arial,sans-serif;">
           <img src="${backgroundUrl}" alt="" crossorigin="anonymous" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;">
@@ -315,12 +360,12 @@ const tagsArray = parseTags(item.tags);
           <!-- Página esquerda: capa como quadro de quadrinhos colado -->
           <section style="position:absolute;left:66px;top:54px;width:372px;z-index:3;">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:13px;">
-              <span style="font-size:11px;font-weight:900;letter-spacing:.18em;text-transform:uppercase;color:#8a5a2b;">List-IT Comics</span>
-              <span style="padding:5px 10px;border:2px solid #2b2118;border-radius:999px;background:#ffd166;font-size:11px;font-weight:900;transform:rotate(2deg);box-shadow:2px 2px 0 #2b2118;">${escapeHtml(item.conteudo || 'Manga')}</span>
+              <span style="font-size:11px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;color:#8a5a2b;white-space:nowrap;line-height:1.2;">List-IT Comics</span>
+              <span style="padding:5px 10px;border:2px solid #2b2118;border-radius:999px;background:#ffd166;font-size:11px;font-weight:900;white-space:nowrap;line-height:1;flex:none;transform:rotate(2deg);box-shadow:2px 2px 0 #2b2118;">${escapeHtml(item.conteudo || 'Manga')}</span>
             </div>
             <div style="position:relative;width:268px;margin-left:8px;transform:rotate(-1.4deg);background:#fff;padding:8px 8px 42px;border:4px solid #1d1712;box-shadow:9px 11px 0 rgba(43,33,24,.18);">
               <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous" style="width:100%;height:338px;object-fit:cover;border:2px solid #1d1712;">
-              <div style="position:absolute;left:14px;right:14px;bottom:9px;display:flex;justify-content:space-between;align-items:center;font-weight:900;font-size:13px;letter-spacing:.04em;">
+              <div style="position:absolute;left:14px;right:14px;bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:900;font-size:11.5px;line-height:1;white-space:nowrap;letter-spacing:.04em;">
                 <span>${escapeHtml(episodeLabel.toUpperCase())} ${escapeHtml(item.episodio ?? '—')}</span>
                 <span style="color:#b42318;">★ ${escapeHtml(item.opiniao || '—')}</span>
               </div>
@@ -337,15 +382,15 @@ const tagsArray = parseTags(item.tags);
 
           <!-- Página direita: capítulo impresso -->
           <section style="position:absolute;left:532px;top:58px;width:382px;height:500px;z-index:3;display:flex;flex-direction:column;">
-            <div style="display:flex;align-items:center;gap:12px;color:#9a6a35;font-size:11px;font-weight:900;letter-spacing:.2em;text-transform:uppercase;">
-              <span>Capítulo especial</span><span style="height:1px;flex:1;background:#c9a876;"></span><span>✦</span>
+            <div style="display:flex;align-items:center;gap:12px;color:#9a6a35;font-size:11px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;white-space:nowrap;line-height:1.2;">
+              <span style="white-space:nowrap;">Capítulo especial</span><span style="height:1px;flex:1;background:#c9a876;"></span><span>✦</span>
             </div>
-            <h1 style="margin:17px 0 0;font-family:Cinzel,Georgia,serif;font-size:43px;line-height:1.02;letter-spacing:-.02em;color:#241a12;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
-            ${sinonimo ? `<p style="margin:12px 0 0;color:#7b6750;font-family:Georgia,serif;font-size:16px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
-            <div style="display:flex;align-items:center;gap:10px;margin:20px 0 16px;color:#b42318;"><span style="height:2px;width:54px;background:#b42318;"></span><span>◆</span><span style="height:1px;flex:1;background:#d8c3a5;"></span></div>
-            <p style="margin:0;color:#443528;font-family:Georgia,serif;font-size:16.5px;line-height:1.58;text-align:justify;display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
+            <h1 style="margin:15px 0 0;font-family:Cinzel,Georgia,serif;font-size:${titleSize}px;line-height:1.14;padding-bottom:5px;letter-spacing:-.02em;color:#241a12;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
+            ${sinonimo ? `<p style="margin:9px 0 0;color:#7b6750;line-height:1.3;font-family:Georgia,serif;font-size:16px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
+            <div style="display:flex;align-items:center;gap:10px;margin:16px 0 14px;color:#b42318;"><span style="height:2px;width:54px;background:#b42318;"></span><span>◆</span><span style="height:1px;flex:1;background:#d8c3a5;"></span></div>
+            <p style="margin:0;color:#443528;font-family:Georgia,serif;font-size:16.5px;line-height:1.58;text-align:justify;display:-webkit-box;-webkit-line-clamp:${sinopseLines};-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
             <div style="margin-top:auto;">
-              <div style="font-size:11px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;color:#8a5a2b;margin-bottom:9px;">Marcadores da leitura</div>
+              <div style="font-size:11px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#8a5a2b;margin-bottom:9px;white-space:nowrap;line-height:1.2;">Marcadores da leitura</div>
               <div style="display:flex;flex-wrap:wrap;gap:7px;">
                 ${tags.map((t,i)=>`<span class="manga-tag" style="transform:rotate(${i%2? .7 : -.7}deg);">${escapeHtml(t)}</span>`).join('')}
                 ${extraTags?`<span class="manga-tag">+${extraTags}</span>`:''}
@@ -358,10 +403,10 @@ const tagsArray = parseTags(item.tags);
           </section>
           <style>
             .template-container *{box-sizing:border-box} img{display:block}
-            .manga-stamp{padding:10px 13px;border:2px solid rgba(43,33,24,.72);border-radius:4px;background:rgba(255,255,255,.48);box-shadow:3px 3px 0 rgba(43,33,24,.12)}
+            .manga-stamp{white-space:nowrap;line-height:1.2;padding:10px 13px;border:2px solid rgba(43,33,24,.72);border-radius:4px;background:rgba(255,255,255,.48);box-shadow:3px 3px 0 rgba(43,33,24,.12)}
             .manga-stamp small{display:block;font-size:10px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#8a5a2b;margin-bottom:3px}
             .manga-stamp strong{font-size:16px;color:#2b2118}
-            .manga-tag{padding:6px 10px;border:1.5px solid #6f5136;border-radius:999px;background:rgba(255,255,255,.58);color:#4a3522;font-size:12px;font-weight:800;box-shadow:2px 2px 0 rgba(111,81,54,.16)}
+            .manga-tag{white-space:nowrap;line-height:1;flex:none;padding:7px 11px;border:1.5px solid #6f5136;border-radius:999px;background:rgba(255,255,255,.58);color:#4a3522;font-size:12px;font-weight:800;box-shadow:2px 2px 0 rgba(111,81,54,.16)}
             .manga-barcode{width:54px;height:24px;background:repeating-linear-gradient(90deg,#2b2118 0 2px,transparent 2px 5px,#2b2118 5px 6px,transparent 6px 10px)}
           </style>
         </div>`;
@@ -369,9 +414,33 @@ const tagsArray = parseTags(item.tags);
 
 }
 
+async function inlineExportImages(container) {
+    const images = Array.from(container.querySelectorAll('img'));
+    await Promise.all(images.map(async img => {
+        const src = img.getAttribute('src') || '';
+        if (!src || src.startsWith('data:')) return;
+        try {
+            const response = await fetch(src, { cache: 'no-store', credentials: 'same-origin' });
+            if (!response.ok) return;
+            const blob = await response.blob();
+            const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+            img.src = dataUrl;
+            await img.decode?.().catch(() => {});
+        } catch (error) {
+            console.warn('Não foi possível embutir imagem da exportação:', src, error);
+        }
+    }));
+}
+
 // ---------------------------- EXPORTAÇÃO ----------------------------
 let exportingImage=false;
-async function exportItemAsImage(item, forcedType = null) {
+async function exportItemAsImage(rawItem, forcedType = null) {
+    const item = snapshotItem(rawItem);
     if (exportingImage) return false;
     exportingImage=true;
     const loader = document.getElementById('imageCreatorLoader');
@@ -380,10 +449,7 @@ async function exportItemAsImage(item, forcedType = null) {
 
     try {
         // Remove o card auxiliar de detalhes, sem interferir em outras exportações.
-        const oldExportCard = document.getElementById('export-card');
-        if (oldExportCard) {
-            oldExportCard.remove();
-        }
+        document.querySelectorAll('#export-card,[data-listit-export-node]').forEach(node => node.remove());
 
         // Determinar tamanho baseado no tipo
         const exportType = forcedType ?? getExportType(item);
@@ -394,6 +460,7 @@ async function exportItemAsImage(item, forcedType = null) {
         const { width: exportWidth, height: exportHeight } = exportSizes[exportType] || { width: 960, height: 540 };
         // Criar novo elemento sempre
         exportCard = document.createElement('div');
+        exportCard.dataset.listitExportNode = String(item.id ?? '');
         document.body.appendChild(exportCard);
 
         exportCard.style.position = 'fixed';
@@ -411,45 +478,8 @@ async function exportItemAsImage(item, forcedType = null) {
         exportCard.innerHTML = generateTemplateHTML(item, forcedType);
 
         await waitForImages(exportCard, 8000);
-
-        // Força recarregamento agressivo de todas as imagens
-        const allImages = Array.from(exportCard.querySelectorAll('img'));
-        allImages.forEach(img => {
-            if (img.src && img.src.includes('proxy_image')) {
-                // Atualiza ou adiciona o parâmetro cache-buster sem remover outros params (ex: url=...)
-                try {
-                    const timestamp = Date.now() + Math.random();
-                    const urlObj = new URL(img.src, window.location.origin);
-                    urlObj.searchParams.set('_t', timestamp);
-                    img.src = urlObj.toString();
-                } catch (e) {
-                    // Fallback simples: apenas concatena sem remover query existente
-                    const timestamp = Date.now() + Math.random();
-                    const separator = img.src.includes('?') ? '&' : '?';
-                    img.src = img.src + `${separator}_t=${timestamp}`;
-                }
-            }
-        });
-
+        await inlineExportImages(exportCard);
         await waitForImages(exportCard, 8000);
-
-        // Aguarda todas as imagens carregarem completamente
-        await Promise.all(
-            Array.from(exportCard.querySelectorAll('img')).map(img => {
-                if (!img.src) return Promise.resolve();
-                return new Promise(resolve => {
-                    if (img.complete && img.naturalWidth > 0) {
-                        resolve();
-                    } else {
-                        const onLoad = () => resolve();
-                        const onError = () => resolve();
-                        img.addEventListener('load', onLoad, { once: true });
-                        img.addEventListener('error', onError, { once: true });
-                        setTimeout(resolve, 15000);
-                    }
-                });
-            })
-        );
 
         await document.fonts?.ready;
 
@@ -465,7 +495,7 @@ async function exportItemAsImage(item, forcedType = null) {
             pixelRatio: 2,
             skipAutoScale: false,
             backgroundColor: 'transparent',
-            cacheBust: false,
+            cacheBust: true,
             imageTimeout: 60000,
             allowTaint: true,
             useCORS: true,
@@ -504,11 +534,10 @@ async function exportItemAsImage(item, forcedType = null) {
 // ---------------------------- PREVIEW (com seletor) ----------------------------
 let currentPreviewModal = null;
 
-function showTemplatePreview(item) {
-    if (currentPreviewModal) {
-        currentPreviewModal.remove();
-        currentPreviewModal = null;
-    }
+function showTemplatePreview(rawItem) {
+    const item = snapshotItem(rawItem);
+    document.querySelectorAll('.template-preview-modal').forEach(node => node.remove());
+    currentPreviewModal = null;
 
     const autoType = getExportType(item);
 
@@ -636,18 +665,18 @@ function showTemplatePreview(item) {
     document.body.appendChild(previewModal);
     currentPreviewModal = previewModal;
 
-    const closePreviewBtn = document.getElementById('closePreviewBtn');
+    const closePreviewBtn = previewModal.querySelector('#closePreviewBtn');
     const closeModal = () => {
-        if (currentPreviewModal) {
-            currentPreviewModal.remove();
-            currentPreviewModal = null;
-        }
+        document.removeEventListener('keydown', handleEscape);
+        previewModal.remove();
+        if (currentPreviewModal === previewModal) currentPreviewModal = null;
     };
+    const handleEscape = e => { if (e.key === 'Escape') closeModal(); };
 
     closePreviewBtn.addEventListener('click', closeModal);
 
-    const previewContent = document.getElementById('preview-content');
-    const radios = Array.from(document.querySelectorAll('input[name="exportTemplateMode"]'));
+    const previewContent = previewModal.querySelector('#preview-content');
+    const radios = Array.from(previewModal.querySelectorAll('input[name="exportTemplateMode"]'));
 
     const getForced = () => {
         const mode = radios.find(r => r.checked)?.value || 'auto';
@@ -678,11 +707,11 @@ function showTemplatePreview(item) {
 
     radios.forEach(r => r.addEventListener('change', rerender));
 
-    document.getElementById('exportFromPreviewBtn').addEventListener('click', async e => {
-        const btn=e.currentTarget; if(btn.disabled)return; btn.disabled=true;
-        const ok=await exportItemAsImage(item, getForced());
-        btn.disabled=false;
-        if(ok) closeModal();
+    previewModal.querySelector('#exportFromPreviewBtn').addEventListener('click', async e => {
+        const btn=e.currentTarget; if(btn.disabled)return; btn.disabled=true; closePreviewBtn.disabled=true;
+        const ok=await exportItemAsImage(snapshotItem(item), getForced());
+        btn.disabled=false; closePreviewBtn.disabled=false;
+        if(ok && currentPreviewModal === previewModal) closeModal();
     });
 
     previewModal.addEventListener('click', (e) => {
@@ -691,8 +720,7 @@ function showTemplatePreview(item) {
         }
     });
 
-const handleEscape = e => { if (e.key === 'Escape') closeModal(); };
-    document.addEventListener('keydown', handleEscape);
+document.addEventListener('keydown', handleEscape);
 }
 
 export { exportItemAsImage, generateTemplateHTML, showTemplatePreview };
