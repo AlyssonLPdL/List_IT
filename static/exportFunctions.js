@@ -235,359 +235,138 @@ const tagsArray = parseTags(item.tags);
         ? `/proxy_image?url=${encodeURIComponent(imageUrl)}&cb=${cb}`
         : 'https://via.placeholder.com/180x250/667eea/ffffff?text=Sem+Capa';
 
-    // -------- TEMPLATE MANGA (livro) --------
-    if (type === 'manga') {
-        const backgroundUrl = '/static/img/card-Manga.png';
-
-
-        // limpa HTML caso venha de fonte externa
+    // -------- TEMPLATE ANIME (streaming/player) --------
+    if (type === 'anime') {
         const sinopse = (item.sinopse || '').replace(/<[^>]*>/g, '').trim();
-        const sinopseSafe = sinopse || ' '; // mantém o bloco “vivo”
-
-        // tags texto simples
-const tagsArray = parseTags(item.tags);
-        const tagsText = tagsArray.length ? tagsArray.join(', ') : '';
-
+        const sinonimo = getSmartSinonimo(item.nome, item.sinonimos);
+        const episodeLabel = getEpisodeLabel(item.conteudo);
+        const tags = tagsArray.slice(0, 8);
+        const extraTags = Math.max(0, tagsArray.length - tags.length);
         return `
-            <div class="template-container manga-card" style="width:800px;height:490px;position:relative;background:transparent;overflow:hidden;">
-            <img src="${backgroundUrl}"
-                style="position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;z-index:1;"
-                alt="Background" crossorigin="anonymous">
+        <div class="template-container anime-card" style="width:960px;height:540px;position:relative;overflow:hidden;background:#07070d;color:#fff;font-family:Inter,Arial,sans-serif;">
+          <img src="${escapeHtml(coverUrl)}" alt="" crossorigin="anonymous" style="position:absolute;inset:-36px;width:calc(100% + 72px);height:calc(100% + 72px);object-fit:cover;filter:blur(28px) saturate(1.25);opacity:.62;">
+          <div style="position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,5,12,.97) 0%,rgba(5,5,12,.88) 42%,rgba(5,5,12,.28) 72%,rgba(5,5,12,.08) 100%),linear-gradient(0deg,rgba(5,5,12,.96),transparent 42%),linear-gradient(180deg,rgba(5,5,12,.72),transparent 28%);"></div>
+          <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous" style="position:absolute;right:0;top:0;width:43%;height:100%;object-fit:cover;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 24%);-webkit-mask-image:linear-gradient(90deg,transparent,#000 24%);">
 
-            <!-- Capa (mantive onde já estava) -->
-            <div class="manga-cover">
-                <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous" />
+          <header style="position:absolute;top:0;left:0;right:0;height:64px;padding:0 34px;display:flex;align-items:center;justify-content:space-between;z-index:3;">
+            <div style="display:flex;align-items:center;gap:11px;">
+              <span style="width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#fff0bd,#d6b25e 58%,#9a7428);color:#241a05;font-size:17px;box-shadow:0 10px 24px rgba(214,178,94,.28);">♛</span>
+              <strong style="font-family:Cinzel,serif;font-size:21px;letter-spacing:.04em;">LIST-IT <span style="color:#f3d98b;">PLAY</span></strong>
             </div>
-
-            <!-- BLOCO DIREITA (Nome + Sinopse) -->
-            <div class="manga-right">
-                <h2 class="manga-title">
-                <span class="manga-title-text">${escapeHtml(item.nome)}</span>
-                </h2>
-
-                <p class="manga-sinopse">
-                <span class="manga-sinopse-text">${escapeHtml(sinopseSafe)}</span>
-                </p>
+            <div style="display:flex;align-items:center;gap:18px;color:rgba(255,255,255,.82);font-size:13px;font-weight:700;">
+              <span>Início</span><span>Minha lista</span><span style="color:#fff;border-bottom:2px solid #e50914;padding-bottom:4px;">Detalhes</span>
+              <span style="width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.22);">⌕</span>
             </div>
+          </header>
 
-            <!-- INFOS (estilo “anime”: label + value) -->
-            <div class="manga-infos">
-                <div class="manga-info"><span class="lbl">Tipo:</span> <span class="val">${escapeHtml(item.conteudo ?? '')}</span></div>
-                <div class="manga-info"><span class="lbl">${getEpisodeLabel(item.conteudo)}:</span> <span class="val">${escapeHtml(item.episodio ?? '')}</span></div>
-                <div class="manga-info"><span class="lbl">Status:</span> <span class="val">${escapeHtml(item.status ?? '')}</span></div>
-                <div class="manga-info"><span class="lbl">Nota:</span> <span class="val">${escapeHtml(item.opiniao ?? '')}</span></div>
+          <main style="position:absolute;left:44px;top:96px;width:560px;z-index:3;">
+            <div style="display:flex;align-items:center;gap:9px;margin-bottom:13px;">
+              <span style="padding:5px 9px;border-radius:5px;background:#e50914;font-size:11px;font-weight:900;letter-spacing:.12em;">▶ AGORA</span>
+              <span style="color:#f3d98b;font-size:12px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;">${escapeHtml(item.conteudo || 'Obra')}</span>
+              <span style="color:rgba(255,255,255,.68);font-size:12px;font-weight:700;">${escapeHtml(item.status || '')}</span>
             </div>
-
-            <!-- TAGS (texto puro, separado por vírgula) -->
-            <div class="manga-tags">
-                <span class="lbl">Tags:</span>
-                <span class="val">${escapeHtml(tagsText)}</span>
+            <h1 style="margin:0;font-size:49px;line-height:.98;letter-spacing:-.035em;font-weight:900;text-shadow:0 8px 34px rgba(0,0,0,.65);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
+            ${sinonimo ? `<p style="margin:11px 0 0;color:rgba(255,255,255,.72);font-size:14px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:19px;">
+              <span class="stream-chip">★ ${escapeHtml(item.opiniao || 'Sem opinião')}</span>
+              <span class="stream-chip">${escapeHtml(episodeLabel)} ${escapeHtml(item.episodio ?? '—')}</span>
+              <span class="stream-chip">${escapeHtml(item.status || '—')}</span>
             </div>
-
-            <!-- SINONIMOS -->
-            <div class="manga-sinonimos">
-                <span class="lbl">Sinônimo:</span>
-                <span class="val">${escapeHtml(getSmartSinonimo(item.nome, item.sinonimos))}</span>
+            <p style="margin:18px 0 0;width:520px;color:rgba(255,255,255,.88);font-size:14.5px;line-height:1.48;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 3px 16px rgba(0,0,0,.7);">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
+            <div style="display:flex;align-items:center;gap:11px;margin-top:23px;">
+              <span style="height:46px;padding:0 24px;border-radius:10px;display:inline-flex;align-items:center;gap:10px;background:#fff;color:#111;font-size:16px;font-weight:900;box-shadow:0 14px 32px rgba(0,0,0,.35);">▶ Continuar</span>
+              <span style="height:46px;padding:0 19px;border-radius:10px;display:inline-flex;align-items:center;gap:9px;background:rgba(255,255,255,.17);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(12px);font-size:15px;font-weight:800;">＋ Minha lista</span>
+              <span style="width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.22);font-size:19px;">♡</span>
             </div>
-
-            <style>
-                @font-face {
-                font-family: 'MarckScript';
-                src: url('/static/fonts/MarckScript-Regular.ttf') format('truetype');
-                font-weight: normal;
-                font-style: normal;
-                }
-
-                .manga-title,
-                .manga-sinopse, 
-                .manga-infos, 
-                .manga-tags, 
-                .manga-sinonimos {
-                font-family: 'MarckScript', cursive;
-                }
-
-                .manga-title {
-                font-size: 20px;
-                line-height: 1.2;
-                letter-spacing: 0.4px;
-                }
-
-                .manga-sinopse {
-                font-size: 13px;
-                line-height: 1.45;
-                letter-spacing: 0.3px;
-                text-align: justify;
-                }
-
-                .manga-sinonimos {
-                position: absolute;
-                bottom: 45px;
-                left: 50px;
-                width: 320px;
-                z-index: 2;
-                font-size: 14px;
-                line-height: 1.25;
-                color: #3d3d3d;
-                overflow: hidden;
-                display: -webkit-box;
-                -webkit-line-clamp: 6;
-                -webkit-box-orient: vertical;
-                }
-
-                img { display:block; }
-                .template-container * { box-sizing:border-box; }
-
-                /* capa */
-                .manga-cover{
-                position:absolute;
-                top:30px; left:50px;
-                width:171px; height:228px;
-                border-radius:6px;
-                overflow:hidden;
-                box-shadow:0 3px 10px rgba(0,0,0,0.2);
-                z-index:2;
-                background: #fff;
-                }
-                .manga-cover img{
-                width:100%;
-                height:100%;
-                object-fit:cover;
-                }
-
-                /* direita: nome + sinopse (pra você brincar com font-size à vontade) */
-                .manga-right{
-                position:absolute;
-                top:35px; left:425px;
-                width:325px;
-                z-index:2;
-                display:flex;
-                flex-direction:column;
-                gap:10px;
-                }
-
-                .manga-title{
-                margin:0;
-                padding:0;
-                font-size:18px;
-                line-height:1.15;
-                font-weight:800;
-                color:#3d3d3d;
-                max-height:60px;
-                overflow:hidden;
-                text-overflow:ellipsis;
-                }
-                .manga-title-text{
-                display:block;
-                }
-
-                .manga-sinopse{
-                margin:0;
-                padding:0;
-                font-size:13px;
-                line-height:1.35;
-                color:#3d3d3d;
-
-                /* clamp “tipo anime” */
-                display:-webkit-box;
-                -webkit-line-clamp:8; /* ajuste linhas */
-                -webkit-box-orient:vertical;
-                }
-                .manga-sinopse-text{
-                display:block;
-                white-space:normal;
-                }
-
-                /* infos em coluninha (mais “limpo”) */
-                .manga-infos{
-                position:absolute;
-                top:40px; left:230px;
-                width:150px;
-                z-index:2;
-                display:grid;
-                grid-template-columns:1fr;
-                gap:6px 10px;
-                font-size:15px;
-                color:#3d3d3d;
-                }
-                .manga-info{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-                .manga-info .lbl{ font-weight:700; }
-                .manga-info .val{ font-weight:400; }
-
-                /* tags texto puro */
-                .manga-tags{
-                position:absolute;
-                top:280px; left:50px;
-                width:320px;
-                z-index:2;
-                font-size:15px;
-                line-height:1.25;
-                color:#3d3d3d;
-                overflow:hidden;
-
-                /* se tiver tags demais, corta bonito */
-                display:-webkit-box;
-                -webkit-line-clamp:6;
-                -webkit-box-orient:vertical;
-                }
-                .manga-tags .lbl{ font-weight:700; }
-                .manga-tags .val{ font-weight:400; }
-            </style>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:20px;width:545px;">
+              ${tags.map(t=>`<span class="stream-tag">${escapeHtml(t)}</span>`).join('')}
+              ${extraTags?`<span class="stream-tag">+${extraTags}</span>`:''}
             </div>
-        `;
+          </main>
+
+          <footer style="position:absolute;left:34px;right:34px;bottom:22px;z-index:4;">
+            <div style="height:5px;border-radius:999px;background:rgba(255,255,255,.28);overflow:hidden;"><div style="width:68%;height:100%;border-radius:999px;background:#e50914;box-shadow:0 0 16px rgba(229,9,20,.8);"></div></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;color:rgba(255,255,255,.9);">
+              <div style="display:flex;align-items:center;gap:19px;font-size:19px;"><span>▶</span><span>↺</span><span>↻</span><span style="font-size:13px;font-weight:800;">${escapeHtml(episodeLabel)} ${escapeHtml(item.episodio ?? '—')}</span></div>
+              <div style="display:flex;align-items:center;gap:18px;font-size:17px;"><span style="font-size:12px;font-weight:900;letter-spacing:.08em;">HD</span><span>▣</span><span>⛶</span></div>
+            </div>
+          </footer>
+          <style>
+            .template-container *{box-sizing:border-box} img{display:block}
+            .stream-chip{padding:7px 11px;border-radius:999px;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(10px);font-size:12.5px;font-weight:800}
+            .stream-tag{padding:5px 9px;border-radius:999px;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.18);color:rgba(255,255,255,.9);font-size:11px;font-weight:750}
+          </style>
+        </div>`;
     }
 
+    // -------- TEMPLATE MANGA/MANHWA (livro + quadrinhos) --------
+    if (type === 'manga') {
+        const backgroundUrl = '/static/img/card-Manga.png';
+        const sinopse = (item.sinopse || '').replace(/<[^>]*>/g, '').trim();
+        const sinonimo = getSmartSinonimo(item.nome, item.sinonimos);
+        const episodeLabel = getEpisodeLabel(item.conteudo);
+        const tags = tagsArray.slice(0, 9);
+        const extraTags = Math.max(0, tagsArray.length - tags.length);
+        return `
+        <div class="template-container manga-card" style="width:980px;height:600px;position:relative;overflow:hidden;background:transparent;color:#2b2118;font-family:Inter,Arial,sans-serif;">
+          <img src="${backgroundUrl}" alt="" crossorigin="anonymous" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;">
+          <div style="position:absolute;left:42px;top:34px;width:414px;height:532px;z-index:2;background-image:radial-gradient(rgba(70,45,25,.13) 1.1px,transparent 1.2px);background-size:11px 11px;opacity:.55;"></div>
 
-    // -------- TEMPLATE ANIME (monitor) --------
-    // tags um pouco menores aqui pra não dominar
-    const tagsBoxWidth = 350;
-    const organizedTagsAnime = smartTagOrganization(tagsArray, tagsBoxWidth, 5);
-
-    const tagsHTMLAnime = `
-        <div style="
-            display:inline-flex;
-            flex-wrap:wrap;
-            gap:6px;
-            width:max-content;   /* cresce com o conteúdo */
-            max-width:550px;     /* teto */
-        ">
-        ${organizedTagsAnime.flat().map(t => `
-        <span class="tag-chip" style="display:inline-block;">
-            ${escapeHtml(t.text)}
-        </span>
-        `).join('')}
-        </div>
-    `;
-
-    const backgroundUrl = '/static/img/card-Anime.png';
-
-    const sinopse = (item.sinopse || '').replace(/<[^>]*>/g, '').trim(); // limpa HTML se vier do AniList
-    const sinopseSafe = sinopse || ' '; // mantém o slot “vivo” mesmo vazio
-
-    return `
-    <div class="template-container" style="width:850px;height:490px;position:relative;font-family:Arial,sans-serif;background:transparent;overflow:hidden;">
-      <img src="${backgroundUrl}"
-        style="position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;z-index:1;"
-        alt="Background" crossorigin="anonymous">
-
-      <!-- Overlay layout (3 sessões) -->
-      <div style="position:absolute;inset:5px;z-index:2;display:flex;gap:14px;">
-        
-        <!-- ESQUERDA + MEIO -->
-        <div style="flex:1;padding:13px;display:flex;flex-direction:column;gap:10px;min-width:0;">
-          
-            <!-- Top row: Capa (esq) + Nome/Infos (meio) -->
-            <div style="display:flex;gap:12px;align-items:flex-start;">
-                
-                <!-- Capa (3x4) -->
-                <div style="width:auto;height:280px;border-radius:10px;overflow:hidden;box-shadow:0 8px 20px rgba(0,0,0,0.45);flex:0 0 auto;">
-                <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous"
-                    style="width:100%;height:100%;object-fit:cover;">
-                </div>
-
-                <!-- Nome + Infos + Tags -->
-                <div style="display:flex;flex-direction:column;gap:25px;width:380px;">
-                
-                    <!-- Nome (sem faixa laranja) -->
-                    <div style="padding:10px 12px;border-radius:10px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.12);">
-                        <div style="font-size:16px;font-weight:800;color:#fff;line-height:1.15;overflow:hidden;text-overflow:ellipsis;">
-                        ${escapeHtml(item.nome)}
-                        </div>
-                    </div>
-
-                    <!-- Infos 2x2 (status|ep / conteudo|op) -->
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                        <div class="info-box">
-                        <div class="info-label">Status</div>
-                        <div class="info-value">${escapeHtml(item.status ?? '')}</div>
-                        </div>
-                        <div class="info-box">
-                        <div class="info-label">Eps</div>
-                        <div class="info-value">${escapeHtml(item.episodio ?? '')}</div>
-                        </div>
-                        <div class="info-box">
-                        <div class="info-label">Conteúdo</div>
-                        <div class="info-value">${escapeHtml(item.conteudo ?? '')}</div>
-                        </div>
-                        <div class="info-box">
-                        <div class="info-label">Opinião</div>
-                        <div class="info-value">${escapeHtml(item.opiniao ?? '')}</div>
-                        </div>
-                    </div>
-
-                </div>
-                
-                
+          <!-- Página esquerda: capa como quadro de quadrinhos colado -->
+          <section style="position:absolute;left:66px;top:54px;width:372px;z-index:3;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:13px;">
+              <span style="font-size:11px;font-weight:900;letter-spacing:.18em;text-transform:uppercase;color:#8a5a2b;">List-IT Comics</span>
+              <span style="padding:5px 10px;border:2px solid #2b2118;border-radius:999px;background:#ffd166;font-size:11px;font-weight:900;transform:rotate(2deg);box-shadow:2px 2px 0 #2b2118;">${escapeHtml(item.conteudo || 'Manga')}</span>
             </div>
-            <div style="padding:10px 12px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.10);position:absolute;max-height:150px;top:300px;">
-                <div style="font-size:12px;font-weight:800;color:rgba(255,255,255,0.9);margin-bottom:8px;">
-                Tags
-                </div>
-                <div style="width:fit-content;max-width:550px;">
-                ${tagsHTMLAnime}
-                </div>
+            <div style="position:relative;width:268px;margin-left:8px;transform:rotate(-1.4deg);background:#fff;padding:8px 8px 42px;border:4px solid #1d1712;box-shadow:9px 11px 0 rgba(43,33,24,.18);">
+              <img src="${escapeHtml(coverUrl)}" alt="Capa" crossorigin="anonymous" style="width:100%;height:338px;object-fit:cover;border:2px solid #1d1712;">
+              <div style="position:absolute;left:14px;right:14px;bottom:9px;display:flex;justify-content:space-between;align-items:center;font-weight:900;font-size:13px;letter-spacing:.04em;">
+                <span>${escapeHtml(episodeLabel.toUpperCase())} ${escapeHtml(item.episodio ?? '—')}</span>
+                <span style="color:#b42318;">★ ${escapeHtml(item.opiniao || '—')}</span>
+              </div>
+              <div style="position:absolute;right:-92px;top:28px;width:112px;padding:12px 13px;background:#fff;border:3px solid #1d1712;border-radius:48% 52% 46% 54%/58% 55% 45% 42%;box-shadow:4px 5px 0 rgba(43,33,24,.16);font-family:'Comic Sans MS','Segoe Print',cursive;font-size:15px;font-weight:800;line-height:1.15;text-align:center;transform:rotate(3deg);">
+                ${escapeHtml(item.opiniao || 'Leitura')}<span style="display:block;color:#b42318;font-size:19px;">!</span>
+                <span style="position:absolute;left:-17px;bottom:18px;width:24px;height:24px;background:#fff;border-left:3px solid #1d1712;border-bottom:3px solid #1d1712;transform:rotate(38deg) skew(-18deg);"></span>
+              </div>
             </div>
-
-            <div style="padding:10px 12px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.10);position:absolute;max-height:150px;bottom:185px;left:220px;">
-                <div style="font-size:12px;font-weight:800;color:rgba(255,255,255,0.9);margin-bottom:4px;">
-                Sinônimo
-                </div>
-                <div style="font-size:11px;color:rgba(255,255,255,0.85);">
-                ${escapeHtml(getSmartSinonimo(item.nome, item.sinonimos))}
-                </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:24px;width:360px;">
+              <div class="manga-stamp"><small>Status</small><strong>${escapeHtml(item.status || '—')}</strong></div>
+              <div class="manga-stamp"><small>${escapeHtml(episodeLabel)}</small><strong>${escapeHtml(item.episodio ?? '—')}</strong></div>
             </div>
+          </section>
 
-        </div>
+          <!-- Página direita: capítulo impresso -->
+          <section style="position:absolute;left:532px;top:58px;width:382px;height:500px;z-index:3;display:flex;flex-direction:column;">
+            <div style="display:flex;align-items:center;gap:12px;color:#9a6a35;font-size:11px;font-weight:900;letter-spacing:.2em;text-transform:uppercase;">
+              <span>Capítulo especial</span><span style="height:1px;flex:1;background:#c9a876;"></span><span>✦</span>
+            </div>
+            <h1 style="margin:17px 0 0;font-family:Cinzel,Georgia,serif;font-size:43px;line-height:1.02;letter-spacing:-.02em;color:#241a12;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nome || 'Sem título')}</h1>
+            ${sinonimo ? `<p style="margin:12px 0 0;color:#7b6750;font-family:Georgia,serif;font-size:16px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sinonimo)}</p>` : ''}
+            <div style="display:flex;align-items:center;gap:10px;margin:20px 0 16px;color:#b42318;"><span style="height:2px;width:54px;background:#b42318;"></span><span>◆</span><span style="height:1px;flex:1;background:#d8c3a5;"></span></div>
+            <p style="margin:0;color:#443528;font-family:Georgia,serif;font-size:16.5px;line-height:1.58;text-align:justify;display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(sinopse || 'Sinopse ainda não cadastrada.')}</p>
+            <div style="margin-top:auto;">
+              <div style="font-size:11px;font-weight:900;letter-spacing:.16em;text-transform:uppercase;color:#8a5a2b;margin-bottom:9px;">Marcadores da leitura</div>
+              <div style="display:flex;flex-wrap:wrap;gap:7px;">
+                ${tags.map((t,i)=>`<span class="manga-tag" style="transform:rotate(${i%2? .7 : -.7}deg);">${escapeHtml(t)}</span>`).join('')}
+                ${extraTags?`<span class="manga-tag">+${extraTags}</span>`:''}
+              </div>
+              <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-top:24px;padding-top:14px;border-top:1px solid #d8c3a5;color:#8a7358;">
+                <span style="font-family:Georgia,serif;font-style:italic;">página ${escapeHtml(item.episodio ?? '—')}</span>
+                <span style="display:flex;align-items:center;gap:10px;"><span class="manga-barcode"></span><strong style="font-size:11px;letter-spacing:.14em;">LIST-IT</strong></span>
+              </div>
+            </div>
+          </section>
+          <style>
+            .template-container *{box-sizing:border-box} img{display:block}
+            .manga-stamp{padding:10px 13px;border:2px solid rgba(43,33,24,.72);border-radius:4px;background:rgba(255,255,255,.48);box-shadow:3px 3px 0 rgba(43,33,24,.12)}
+            .manga-stamp small{display:block;font-size:10px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#8a5a2b;margin-bottom:3px}
+            .manga-stamp strong{font-size:16px;color:#2b2118}
+            .manga-tag{padding:6px 10px;border:1.5px solid #6f5136;border-radius:999px;background:rgba(255,255,255,.58);color:#4a3522;font-size:12px;font-weight:800;box-shadow:2px 2px 0 rgba(111,81,54,.16)}
+            .manga-barcode{width:54px;height:24px;background:repeating-linear-gradient(90deg,#2b2118 0 2px,transparent 2px 5px,#2b2118 5px 6px,transparent 6px 10px)}
+          </style>
+        </div>`;
+    }
 
-        <!-- SIDEBAR (direita) -->
-        <div style="width:222px;flex:0 0 auto;height:450px;padding:12px;border-radius:4px;box-shadow:0 10px 25px rgba(0,0,0,0.35);display:flex;flex-direction:column;min-height:0;">
-          <div style="margin-top:55px;font-size:11px;line-height:1.25;color:rgba(255,255,255,0.88);overflow:hidden;display:-webkit-box;-webkit-line-clamp:18;-webkit-box-orient:vertical;">
-            ${escapeHtml(sinopseSafe)}
-          </div>
-        </div>
-
-      </div>
-
-      <style>
-        img { display:block; }
-        .template-container * { box-sizing:border-box; }
-
-        .info-box{
-          border-radius:10px;
-          background:rgba(0,0,0,0.28);
-          border:1px solid rgba(255,255,255,0.10);
-          padding:8px 10px;
-          min-width:0;
-        }
-        .info-label{
-          font-size:10px;
-          font-weight:800;
-          color:rgba(255,255,255,0.75);
-          margin-bottom:3px;
-        }
-        .info-value{
-          font-size:12px;
-          font-weight:800;
-          color:#fff;
-          white-space:nowrap;
-          overflow:hidden;
-          text-overflow:ellipsis;
-        }
-
-        .tag-chip{
-          background: rgba(255,255,255,0.10);
-          border: 1px solid rgba(255,255,255,0.14);
-          border-radius: 999px;
-          padding: 3px 8px;
-          font-size: 11px;
-          font-weight: 800;
-          color: rgba(255,255,255,0.92);
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-      </style>
-    </div>
-  `;
 }
 
 // ---------------------------- EXPORTAÇÃO ----------------------------
@@ -609,10 +388,10 @@ async function exportItemAsImage(item, forcedType = null) {
         // Determinar tamanho baseado no tipo
         const exportType = forcedType ?? getExportType(item);
         const exportSizes = {
-            'anime': { width: 850, height: 490 },
-            'manga': { width: 800, height: 490 }
+            'anime': { width: 960, height: 540 },
+            'manga': { width: 980, height: 600 }
         };
-        const { width: exportWidth, height: exportHeight } = exportSizes[exportType] || { width: 850, height: 490 };
+        const { width: exportWidth, height: exportHeight } = exportSizes[exportType] || { width: 960, height: 540 };
         // Criar novo elemento sempre
         exportCard = document.createElement('div');
         document.body.appendChild(exportCard);
@@ -756,7 +535,7 @@ function showTemplatePreview(item) {
         </div>
 
         <div class="preview-body">
-          <div id="preview-content" data-template="auto" style="width:${autoType === 'anime' ? 850 : 800}px;height:490px;">
+          <div id="preview-content" data-template="auto" style="width:${autoType === 'anime' ? 960 : 980}px;height:${autoType === 'anime' ? 540 : 600}px;">
             ${generateTemplateHTML(item, null)}
           </div>
         </div>
@@ -781,7 +560,7 @@ function showTemplatePreview(item) {
         background:#1a1a1a;
         border-radius: 12px;
         box-shadow: 0 10px 40px rgba(0,0,0,0.5);
-        max-width: 900px;
+        max-width: 1100px;
         width: 100%;
         max-height: 95vh;
         display:flex; flex-direction:column;
@@ -826,7 +605,7 @@ function showTemplatePreview(item) {
         flex:1;
         padding: 26px;
         display:flex; justify-content:center; align-items:center;
-        background:#1a1a1a;
+        background:#1a1a1a; overflow:auto;
       }
 
       .preview-footer {
@@ -878,14 +657,15 @@ function showTemplatePreview(item) {
 
     // Definir larguras diferentes por template
     const templateWidths = {
-        'auto': autoType === 'anime' ? '850px' : '800px',
-        'anime': '850px',
-        'manga': '800px'
+        'auto': autoType === 'anime' ? '960px' : '980px',
+        'anime': '960px',
+        'manga': '980px'
     };
 
     const updatePreviewWidth = (mode) => {
-        const width = templateWidths[mode] || '800px';
+        const width = templateWidths[mode] || '960px';
         previewContent.style.width = width;
+        previewContent.style.height = (mode === 'anime' || (mode === 'auto' && autoType === 'anime')) ? '540px' : '600px';
         previewContent.setAttribute('data-template', mode);
     };
 
