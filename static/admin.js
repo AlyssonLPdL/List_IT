@@ -1006,15 +1006,41 @@ function openPreview(id) {
 }
 
 /* ========== Export JSON ========== */
+const TAGS_ROMANCISM = new Set([
+    "Ação","Aventura","Poder","Overpower","Dungeon","Mecha","Demônio","Monstros",
+    "Magia","Fantasia","Sobrenatural","Deuses","Reencarnar","Kemonomimi","Medieval","Isekai","MC Vilão",
+    "Drama","Tristeza","Vergonhoso","Fofo",
+    "Slice of Life","Vida Escolar","Dormitorios","Morar Juntos",
+    "Esporte","Musical","Terror","Gore","Comédia","SciFi","VR/Jogo","System",
+    "Shounen","Shoujo","Shoujo-ai","Mahou Shoujo","Yuri","Yaoi","Gender bender","Josei","Seinen",
+    "Ecchi","Nudez","Sexo","Incesto","NTR","Harem","Censurado","Hentai",
+]);
 function exportSelectedJSON() {
     const ids = [...AppState.selected];
-    const data = AppState.items.filter(i => ids.includes(i.id));
+    // Exporta já no formato que o import do Romancism entende
+    const data = AppState.items.filter(i => ids.includes(i.id)).map(i => ({
+        nome: i.nome || "",
+        casal: "",
+        categoria: "Central",
+        tipo: i.conteudo || "Anime",
+        capa: i.imagem_url || "",
+        sinopse: i.sinopse || "",
+        status: i.status || "Vendo",
+        opiniao: (i.opiniao || "Não Vi").toLowerCase() === "não vi" ? "Não Vi" : i.opiniao,
+        parte_atual: i.episodio ?? null,
+        total_partes: i.status === "Concluido" ? (i.episodio ?? null) : null,
+        total_indefinido: ["Vendo", "Lendo"].includes(i.status) ? 1 : 0,
+        tags: (typeof i.tags === "string"
+            ? i.tags.split(",").map(t => t.trim()).filter(Boolean)
+            : (i.tags || [])).filter(t => TAGS_ROMANCISM.has(t)),
+        tracking: {},
+    }));
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href=url; a.download=`itens-selecionados-${Date.now()}.json`; document.body.appendChild(a); a.click(); a.remove();
+    a.href=url; a.download=`romancism-import-${Date.now()}.json`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
-    toast(`${data.length} itens exportados`, "success");
+    toast(`${data.length} itens exportados p/ Romancism`, "success");
 }
 
 /* ========== Init ========== */
