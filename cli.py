@@ -412,7 +412,7 @@ def print_help_main():
         ("move", "Move itens entre listas do banco principal."),
     ]
     for cmd, desc in commands:
-        cmd_col = color_text(cmd.ljust(22), **STYLE["command"])
+        cmd_col = color_text(cmd.ljust(max(len(c) for c, _ in commands) + 2), **STYLE["command"])
         desc_col = color_text(desc, **STYLE["dim"])
         print(f"  {cmd_col}  {desc_col}")
     print()
@@ -452,7 +452,7 @@ def print_help_list():
         ("exit | quit", "Sai do CLI."),
     ]
     for cmd, desc in commands:
-        cmd_col = color_text(cmd.ljust(24), **STYLE["command"])
+        cmd_col = color_text(cmd.ljust(max(len(c) for c, _ in commands) + 2), **STYLE["command"])
         desc_col = color_text(desc, **STYLE["dim"])
         print(f"  {cmd_col}  {desc_col}")
     print()
@@ -481,7 +481,7 @@ def print_help_item():
         ("exit | quit", "Sai do CLI."),
     ]
     for cmd, desc in commands:
-        cmd_col = color_text(cmd.ljust(18), **STYLE["command"])
+        cmd_col = color_text(cmd.ljust(max(len(c) for c, _ in commands) + 2), **STYLE["command"])
         desc_col = color_text(desc, **STYLE["dim"])
         print(f"  {cmd_col}  {desc_col}")
     print()
