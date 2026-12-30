@@ -102,6 +102,39 @@ def print_error(text, speed=0.0):
 
 
 API_BASE = os.environ.get("API_BASE", "http://localhost:5000")
+
+def api_request(method, path_or_url, **kwargs):
+    """Chama a API local do List-IT (com auth opcional, igual ao web).
+
+    Não usar para a AniList: a senha do List-IT nunca vai para fora.
+    """
+    url = path_or_url
+    if not str(url).startswith(("http://", "https://")):
+        url = f"{API_BASE.rstrip('/')}/{str(url).lstrip('/')}"
+    password = os.environ.get("LIST_IT_PASSWORD")
+    if password and "auth" not in kwargs:
+        kwargs["auth"] = (os.environ.get("LIST_IT_USERNAME", "admin"), password)
+    return requests.request(method, url, **kwargs)
+
+def api_json(method, path, **kwargs):
+    """api_request devolvendo (dados, erro) no padrão dos fetch_*."""
+    try:
+        r = api_request(method, path, **kwargs)
+        if r.status_code >= 400:
+            try:
+                data = r.json()
+                msg = data.get("error") or data.get("erro") or data.get("message") or r.text
+            except Exception:
+                msg = r.text
+            return None, f"Erro {r.status_code}: {msg}"
+        try:
+            return r.json(), None
+        except Exception:
+            return {}, None
+    except requests.exceptions.ConnectionError:
+        return None, f"Erro de rede: não foi possível conectar ao servidor em {API_BASE}."
+    except Exception as e:
+        return None, f"Erro de rede: {e}"
 PROMPT_MAIN = color_text("┌─[menu]─", **{"color": "bright_cyan", "style": "bright"}) + color_text("$ ", **{"color": "bright_yellow", "style": "bright"})
 
 OPINIAO_PRIORIDADES = {
@@ -213,7 +246,12 @@ def search_items(itens, termo):
         if not isinstance(it, dict):
             continue
         nome = it.get("nome") or it.get("name") or ""
-        if termo_norm in _norm(nome):
+        alias = it.get("alias") or ""
+        sinonimos = it.get("sinonimos") or []
+        if isinstance(sinonimos, str):
+            sinonimos = [sinonimos]
+        if (termo_norm in _norm(nome) or termo_norm in _norm(alias)
+                or any(termo_norm in _norm(str(s)) for s in sinonimos)):
             resultados.append(it)
     return resultados
 
@@ -223,24 +261,24 @@ def enrich_created_line_from_anilist(line_id, nome, content_type, is_waiting=Fal
     if is_waiting:
         return True, None
 
-    media_type = "anime" if content_type in ["anime", "filme"] else "manga"
+    media_type = "anime" if str(content_type).casefold() in ["anime", "filme"] else "manga"
     try:
-        image_resp = requests.get(
-            f"{API_BASE.rstrip('/')}/search_image",
+        image_resp = api_request(
+            "GET", "/search_image",
             params={"q": nome, "type": media_type},
             timeout=10,
         )
         if image_resp.ok:
             image_url = image_resp.json().get("image_url")
             if image_url:
-                requests.put(
-                    f"{API_BASE.rstrip('/')}/linhas/{line_id}/imagem",
+                api_request(
+                    "PUT", f"/linhas/{line_id}/imagem",
                     json={"imagem_url": image_url},
                     timeout=8,
                 )
 
-        details_resp = requests.get(
-            f"{API_BASE.rstrip('/')}/search_details",
+        details_resp = api_request(
+            "GET", "/search_details",
             params={"q": nome, "type": media_type},
             timeout=10,
         )
@@ -249,8 +287,8 @@ def enrich_created_line_from_anilist(line_id, nome, content_type, is_waiting=Fal
             sinopse = details.get("sinopse")
             sinonimos = details.get("sinonimos")
             if sinopse is not None and sinonimos is not None:
-                requests.put(
-                    f"{API_BASE.rstrip('/')}/linhas/{line_id}/details",
+                api_request(
+                    "PUT", f"/linhas/{line_id}/details",
                     json={"sinopse": sinopse, "sinonimos": sinonimos},
                     timeout=8,
                 )
@@ -302,7 +340,7 @@ TAG_CATEGORIES = {
         "Shounen", "Shoujo-ai", "Mahou Shoujo", "Yuri", "Gender bender"
     ],
     "Adulto": [
-        "Ecchi", "Nudez", "Sexo", "Incesto", "NTR", "Harem", "Nudez Nippleless", "Hentai"
+        "Ecchi", "Nudez", "Sexo", "Incesto", "NTR", "Harem", "Censurado", "Hentai"
     ],
 }
 
@@ -351,8 +389,22 @@ def print_help_main():
         ("open <id|nome>", "Abre uma lista pelo ID ou nome (principal)."),
         ("open_wait <id|nome>", "Abre uma lista do banco de espera."),
         ("delete_list <id|nome>", "Deleta uma lista (principal)."),
+        ("delete_wait_list <id|nome>", "Deleta uma lista do banco de espera."),
         ("migrate_wait <id>", "Migra seletivamente itens de uma lista de espera para o principal."),
+        ("migrate_all_wait [id] [--dry-run]", "Migra tudo da espera (ou de uma lista) de uma vez."),
         ("clear_wait", "Limpa todo o banco de espera (com confirmação)."),
+        ("show_sequences", "Lista as sequências e quantos itens cada uma tem."),
+        ("create_sequence <nome>", "Cria uma sequência (pergunta a descrição)."),
+        ("open_sequence <id|nome>", "Mostra os itens de uma sequência, na ordem."),
+        ("delete_sequence <id|nome>", "Apaga uma sequência (os itens ficam)."),
+        ("sequence_add <seq_id> <item_id,...>", "Adiciona item(ns) do principal a uma sequência."),
+        ("sequence_remove <seq_id> <item_id,...>", "Remove item(ns) de uma sequência."),
+        ("sequence_order <seq_id> <item_id,...>", "Define a ordem completa de uma sequência."),
+        ("admin_stats", "Estatísticas do Admin: total, sem imagem/sinopse/sequência."),
+        ("duplicates", "Acha possíveis duplicados e exclui os excedentes."),
+        ("export_json [arquivo.json]", "Exporta todos os itens do principal em JSON."),
+        ("refresh_images", "Busca capa de novo pra quem está sem/placeholder."),
+        ("refresh_details", "Busca sinopse/sinônimos de novo pra quem está faltando."),
         ("verify_api", "Verifica se a API do AniList está respondendo."),
         ("help | ?", "Mostra este help."),
         ("clear | cls", "Limpa a tela."),
@@ -370,6 +422,14 @@ def print_help_list():
     commands = [
         ("show_lines [filtro]", "Exibe as linhas da lista."),
         ("show_tags", "Mostra todas as tags disponíveis."),
+        ("highlights", "Itens pendentes de verificação (20+ dias sem check)."),
+        ("verify_highlights [posições]", "Marca highlights como verificados."),
+        ("show_missing | faltantes", "Itens sem capa, sinopse ou sinônimos suficientes."),
+        ("fix_missing", "Corrige os faltantes buscando na AniList (em massa)."),
+        ("stats", "Contagens da lista: tipo, status, opinião, faltantes."),
+        ("bulk", "Ação em massa nos itens da exibição (Admin)."),
+        ("toggle_censure", "Liga/desliga esconder itens com tag Hentai."),
+        ("show_classe <classe>", "Filtra pela classe especial (Love, Goat, Putaria...)."),
         ("search_<termo>", "Busca itens pelo nome."),
         ("test_api_img <nome>", "Busca imagens na API AniList para um título (exibe URLs)."),
         ("open <nome>|<numero>", "Abre item por nome ou posição exibida."),
@@ -379,9 +439,12 @@ def print_help_list():
         ("sort_0-9 | sort_9-0", "Ordena por ID."),
         ("sort_a-z | sort_z-a", "Ordena por nome."),
         ("sort_rate [-r]", "Ordena por opinião."),
+        ("sort_ep | sort_ep-desc", "Ordena por episódio/capítulo."),
         ("next | prev", "Navega páginas."),
         ("<numero>", "Vai para a página indicada."),
         ("export_list [arquivo.xlsx]", "Exporta a exibição atual para XLSX."),
+        ("export_json [arquivo.json]", "Exporta a exibição atual em JSON."),
+        ("show_sequences | open_sequence <id>", "Sequências também daqui de dentro."),
         ("create_line <nome>", "Cria uma nova linha interativamente na lista atual."),
         ("back | b", "Volta ao menu principal."),
         ("help | ?", "Mostra este help."),
@@ -406,6 +469,12 @@ def print_help_item():
         ("refresh", "Recarrega o item do servidor."),
         ("delete", "Exclui o item (com confirmação)."),
         ("check", "Atualiza o highlight."),
+        ("show_sequences", "Sequências das quais este item faz parte."),
+        ("sequence_add", "Adiciona este item a uma sequência."),
+        ("sequence_remove", "Remove este item de uma sequência."),
+        ("fix_media", "Busca capa/sinopse/sinônimos que estiverem faltando."),
+        ("search_image", "Busca capas na AniList e aplica a escolhida."),
+        ("translate_sinopse", "Traduz a sinopse (e salva, se confirmar)."),
         ("back | b", "Volta para a lista."),
         ("help | ?", "Mostra este help."),
         ("clear | cls", "Limpa a tela."),
@@ -423,7 +492,7 @@ def print_help_item():
 def fetch_lists_request():
     url = f"{API_BASE.rstrip('/')}/listas"
     try:
-        r = requests.get(url, timeout=6)
+        r = api_request("GET", url, timeout=6)
         if r.status_code >= 400:
             return None, f"Erro {r.status_code}: {r.text}"
         return r.json(), None
@@ -435,7 +504,7 @@ def fetch_lists_request():
 def fetch_wait_lists_request():
     url = f"{API_BASE.rstrip('/')}/wait/listas"
     try:
-        r = requests.get(url, timeout=6)
+        r = api_request("GET", url, timeout=6)
         if r.status_code >= 400:
             return None, f"Erro {r.status_code}: {r.text}"
         return r.json(), None
@@ -445,7 +514,7 @@ def fetch_wait_lists_request():
 def fetch_lines_request(list_id):
     url = f"{API_BASE.rstrip('/')}/linhas/{list_id}"
     try:
-        r = requests.get(url, timeout=8)
+        r = api_request("GET", url, timeout=8)
         if r.status_code >= 400:
             return None, f"Erro {r.status_code}: {r.text}"
         return r.json(), None
@@ -455,7 +524,7 @@ def fetch_lines_request(list_id):
 def fetch_wait_lines_request(list_id):
     url = f"{API_BASE.rstrip('/')}/wait/linhas/{list_id}"
     try:
-        r = requests.get(url, timeout=8)
+        r = api_request("GET", url, timeout=8)
         if r.status_code >= 400:
             return None, f"Erro {r.status_code}: {r.text}"
         return r.json(), None
@@ -1077,6 +1146,19 @@ class PaginatedDisplay:
                 self.items = sorted(self.items, key=key_name, reverse=True)
                 self.current_page = 1
                 return "Ordenado Z→A."
+            if method in ("ep", "ep-desc"):
+                def ep_value(x):
+                    try:
+                        return float(x.get("episodio")) if isinstance(x, dict) and x.get("episodio") is not None else 0
+                    except Exception:
+                        return 0
+                self.items = sorted(
+                    self.items,
+                    key=lambda x: (ep_value(x), _norm(x.get("nome") or "") if isinstance(x, dict) else ""),
+                    reverse=(method == "ep-desc"),
+                )
+                self.current_page = 1
+                return "Ordenado por episódio/capítulo decrescente." if method == "ep-desc" else "Ordenado por episódio/capítulo crescente."
             if method in ("rate", "rate -r"):
                 opiniao_order = ["Favorito", "Muito Bom", "Recomendo", "Bom", "Mediano", "Ruim", "Horrivel", "Horrível", "Não Vi", "Nao Vi"]
                 def get_priority(item):
@@ -1125,22 +1207,19 @@ def extrair_tags_dos_itens(itens):
     return sorted(todas_tags)
 
 def filtrar_por_tag(itens, tag_procurada):
-    tag_procurada = tag_procurada.lower()
-    resultados = []
-    for item in itens:
-        if isinstance(item, dict) and item.get("tags"):
-            tags_item = [tag.strip().lower() for tag in item["tags"].split(",")]
-            if tag_procurada in tags_item:
-                resultados.append(item)
-    return resultados
+    alvo = _norm(tag_procurada)
+    return [it for it in itens if isinstance(it, dict) and tags_contains(it, tag_procurada)]
 
 def filtrar_por_status(itens, status_procurado):
-    status_procurado = status_procurado.lower()
-    return [it for it in itens if isinstance(it, dict) and it.get("status","").lower() == status_procurado]
+    alvo = _norm(status_procurado)
+    # "Assistindo" era o nome antigo do CLI; no web virou "Vendo".
+    equivalentes = {"vendo": {"vendo", "assistindo"}, "assistindo": {"vendo", "assistindo"}}
+    aceitos = equivalentes.get(alvo, {alvo})
+    return [it for it in itens if isinstance(it, dict) and _norm(it.get("status") or "") in aceitos]
 
 def filtrar_por_opiniao(itens, opiniao_procurada):
-    opiniao_procurada = opiniao_procurada.lower()
-    return [it for it in itens if isinstance(it, dict) and it.get("opiniao","").lower() == opiniao_procurada]
+    alvo = _norm(opiniao_procurada)
+    return [it for it in itens if isinstance(it, dict) and _norm(it.get("opiniao") or "") == alvo]
 
 def filtrar_por_comparacao_opiniao(itens, expressao):
     operadores = [">=", "<=", ">", "<", "="]
@@ -1189,8 +1268,8 @@ def parse_search_expression(expr_str):
             "content_types": set(),
             "opiniao_cmp": None
         }
-    CONTENT_TYPES = {"Anime", "Filme", "Manga", "Manhwa", "Webtoon"}
-    STATUS_SET = {"Concluido", "Vendo", "Cancelado", "Dropado", "Lendo", "Assistir", "Conheço", "Assistindo"}
+    CONTENT_TYPES = {"anime", "filme", "manga", "manhwa", "webtoon", "novel"}
+    STATUS_SET = {"concluido", "vendo", "cancelado", "dropado", "lendo", "assistir", "ler", "conheco", "assistindo"}
     tokens = shlex.split(expr_str)
     required_tags = set()
     excluded_tags = set()
@@ -1289,6 +1368,9 @@ class OpenListContext:
         self.is_waiting = is_waiting
         self.lines = []
         self.current_display = None
+        self.censure = False
+        self.last_highlights = []
+        self.last_missing = []
 
     def fetch_and_cache_lines(self):
         if self.is_waiting:
@@ -1363,7 +1445,7 @@ class OpenListContext:
         self.current_display.render_page()
 
     def show_lines(self, filtro_expresao=None):
-        itens = list(self.lines)
+        itens = self._visible_lines()
         parsed = parse_search_expression(filtro_expresao) if filtro_expresao else None
         if parsed:
             if parsed["content_types"]:
@@ -1373,13 +1455,17 @@ class OpenListContext:
                 itens = filtrar_por_comparacao_opiniao(itens, parsed["opiniao_cmp"])
             if parsed["statuses"]:
                 sts = set(parsed["statuses"])
-                itens = [it for it in itens if isinstance(it, dict) and it.get("status","").casefold() in sts]
+                if "assistindo" in sts:
+                    sts.add("vendo")
+                if "vendo" in sts:
+                    sts.add("assistindo")
+                itens = [it for it in itens if isinstance(it, dict) and _norm(it.get("status") or "") in sts]
             if parsed["excluded_tags"]:
                 excl = set(parsed["excluded_tags"])
                 def has_excluded(it):
                     if not isinstance(it, dict):
                         return False
-                    tags = [t.strip().casefold() for t in (it.get("tags") or "").split(",") if t.strip()]
+                    tags = [_norm(t) for t in (it.get("tags") or "").split(",") if t.strip()]
                     for ex in excl:
                         if ex.startswith("__conteudo__:"):
                             need = ex.split(":",1)[1]
@@ -1394,8 +1480,8 @@ class OpenListContext:
                 def has_all_required(it):
                     if not isinstance(it, dict):
                         return False
-                    tags = [t.strip().casefold() for t in (it.get("tags") or "").split(",") if t.strip()]
-                    return req.issubset(set(tags))
+                    tags = [_norm(t) for t in (it.get("tags") or "").split(",") if t.strip()]
+                    return {_norm(r) for r in req}.issubset(set(tags))
                 itens = [it for it in itens if has_all_required(it)]
         titulo = f"LINHAS DA LISTA: {self.name}"
         if filtro_expresao:
@@ -1432,6 +1518,296 @@ class OpenListContext:
         caps = ", ".join([t.capitalize() for t in types])
         self.current_display = PaginatedDisplay(itens, f"ITENS ({caps}) - {self.name}", items_per_page=None)
         self.current_display.render_page()
+
+    # ============================================================
+    # Funções que vieram do web/Admin
+    # ============================================================
+    def _visible_lines(self):
+        itens = list(self.lines)
+        if getattr(self, "censure", False):
+            itens = [it for it in itens if not tags_contains(it, "Hentai")]
+        return itens
+
+    def toggle_censure(self):
+        self.censure = not getattr(self, "censure", False)
+        estado = "ligada (Hentai escondido)" if self.censure else "desligada (mostrando tudo)"
+        print_info(f"Censura {estado}.")
+        self.show_lines()
+
+    def show_por_classe(self, classe):
+        alvo = _norm(classe)
+        itens = [it for it in self._visible_lines() if _norm(get_classe_extra(it)) == alvo]
+        self.current_display = PaginatedDisplay(itens, f"ITENS DA CLASSE {classe} - {self.name}", items_per_page=None)
+        self.current_display.render_page()
+
+    def show_highlights(self):
+        if self.is_waiting:
+            print_warning("Highlights são do banco principal; esta lista é de espera.")
+            return
+        itens, err = api_json("GET", f"/to_highlight/{self.id}", timeout=8)
+        if err:
+            print_error(err)
+            return
+        itens = itens or []
+        if getattr(self, "censure", False):
+            itens = [it for it in itens
+                     if not (get_classe_extra(it) == "Putaria" and _norm(it.get("conteudo") or "") == "manhwa")]
+        self.last_highlights = itens
+        self.current_display = PaginatedDisplay(itens, f"⏰ VERIFICAÇÕES PENDENTES - {self.name}", items_per_page=None)
+        self.current_display.render_page()
+        if itens:
+            print_info("Use 'verify_highlights <posições>' (ex.: verify_highlights 1,3) ou 'verify_highlights all'.")
+
+    def verify_highlights(self, raw=""):
+        if self.is_waiting:
+            print_warning("Highlights são do banco principal; esta lista é de espera.")
+            return
+        itens = getattr(self, "last_highlights", None)
+        if not itens:
+            self.show_highlights()
+            itens = getattr(self, "last_highlights", [])
+            if not itens:
+                return
+            raw = input(color_text("Quais posições marcar como verificadas? (ex.: 1,3 ou all; branco cancela): ", **STYLE["info"])).strip()
+        if not raw:
+            print_info("Nada marcado.")
+            return
+        if _norm(raw) in ("all", "todos", "todas"):
+            escolhidos = list(itens)
+        else:
+            posicoes = _parse_positions(raw, len(itens))
+            if posicoes is None:
+                print_error(f"Posições inválidas. Use números de 1 a {len(itens)}, separados por vírgula.")
+                return
+            escolhidos = [itens[i - 1] for i in posicoes]
+        ok = 0
+        for it in escolhidos:
+            _, err = api_json("POST", f"/highlighted/{it.get('id')}", timeout=8)
+            if err:
+                print_error(f"{it.get('nome')}: {err}")
+            else:
+                ok += 1
+        print_success(f"{ok} item(ns) marcado(s) como verificado(s).")
+        self.fetch_and_cache_lines()
+        self.show_highlights()
+
+    def _fetch_missing(self):
+        if self.is_waiting:
+            print_warning("Faltantes/correção são do banco principal; esta lista é de espera.")
+            return None
+        faltantes, err = api_json("GET", f"/linhas/{self.id}/faltantes", timeout=8)
+        if err:
+            print_error(err)
+            return None
+        return faltantes or []
+
+    def show_missing(self):
+        faltantes = self._fetch_missing()
+        if faltantes is None:
+            return
+        por_id = {str(it.get("id")): it for it in self.lines if isinstance(it, dict)}
+        itens = []
+        for f in faltantes:
+            base = dict(por_id.get(str(f.get("id")), {}))
+            base.update({k: v for k, v in f.items() if v is not None})
+            falta = []
+            if not f.get("imagem_url") or "placeholder" in str(f.get("imagem_url")):
+                falta.append("capa")
+            if not str(f.get("sinopse") or "").strip():
+                falta.append("sinopse")
+            if len(f.get("sinonimos") or []) < 3:
+                falta.append("sinônimos")
+            base["status"] = "falta: " + ", ".join(falta) if falta else base.get("status")
+            itens.append(base)
+        self.last_missing = itens
+        self.current_display = PaginatedDisplay(itens, f"🧩 FALTANTES - {self.name}", items_per_page=None)
+        self.current_display.render_page()
+        if itens:
+            print_info("Use 'fix_missing' para buscar capa/sinopse/sinônimos de todos eles na AniList.")
+
+    def fix_missing(self):
+        faltantes = self._fetch_missing()
+        if faltantes is None:
+            return
+        if not faltantes:
+            print_success("Nenhum faltante nesta lista. 🎉")
+            return
+        ids = [f.get("id") for f in faltantes if f.get("id")]
+        print_info(f"{len(ids)} item(ns) com algo faltando nesta lista.")
+        confirm = input(color_text("Buscar na AniList e preencher o que falta? (s/N): ", **STYLE["highlight"])).strip().lower()
+        if confirm != "s":
+            print_info("Correção cancelada.")
+            return
+        total_ok = 0
+        erros = []
+        for i in range(0, len(ids), 100):
+            lote = ids[i:i + 100]
+            data, err = api_json("POST", "/admin/bulk-update",
+                                 json={"item_ids": lote, "operations": [{"type": "refresh_media"}]},
+                                 timeout=300)
+            if err:
+                print_error(err)
+                break
+            total_ok += (data or {}).get("updated", 0)
+            erros.extend((data or {}).get("errors", []))
+        print_success(f"{total_ok} item(ns) atualizado(s).")
+        for erro in erros[:10]:
+            print_warning(str(erro))
+        self.fetch_and_cache_lines()
+        self.show_missing()
+
+    def show_stats(self):
+        itens = self.lines
+        def contar(campo):
+            contagem = {}
+            for it in itens:
+                valor = str(it.get(campo) or "(vazio)")
+                contagem[valor] = contagem.get(valor, 0) + 1
+            return sorted(contagem.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
+        sem_imagem = sum(1 for it in itens if not it.get("imagem_url") or "placeholder" in str(it.get("imagem_url")))
+        sem_sinopse = sum(1 for it in itens if not str(it.get("sinopse") or "").strip())
+        poucos_sinonimos = sum(1 for it in itens if len(it.get("sinonimos") or []) < 3)
+        fancy_header([f"📊 ESTATÍSTICAS - {self.name}"], color="bright_cyan")
+        print(color_text(f"  Total: {len(itens)} item(ns)", color="bright_white", style="bright"))
+        for titulo, campo in (("Tipo", "conteudo"), ("Status", "status"), ("Opinião", "opiniao")):
+            partes = ", ".join(f"{nome}: {qtd}" for nome, qtd in contar(campo))
+            print(color_text(f"  {titulo}: {partes}", **STYLE["dim"]))
+        classes = {}
+        for it in itens:
+            classe = get_classe_extra(it)
+            if classe:
+                classes[classe] = classes.get(classe, 0) + 1
+        if classes:
+            partes = ", ".join(f"{nome}: {qtd}" for nome, qtd in sorted(classes.items()))
+            print(color_text(f"  Classes especiais: {partes}", **STYLE["dim"]))
+        print(color_text(f"  Sem capa: {sem_imagem} · Sem sinopse: {sem_sinopse} · Sinônimos < 3: {poucos_sinonimos}", **STYLE["warning"]))
+
+    def export_json(self, filename_arg=None):
+        if not getattr(self, "current_display", None):
+            return False, "Nenhuma exibição ativa. Use 'show_lines' primeiro."
+        items = [it for it in (self.current_display.items or []) if isinstance(it, dict)]
+        if not items:
+            return False, "Nenhum item visível para exportar."
+        return _write_json_export(items, filename_arg, default_name=f"{self.name}.json")
+
+    def bulk_interactive(self):
+        """Ação em massa do Admin, sobre a exibição atual (ou a lista toda)."""
+        if self.is_waiting:
+            print_warning("Ação em massa é do banco principal (Admin). Na espera, use migrate_wait/move.")
+            return
+        fonte = []
+        if getattr(self, "current_display", None):
+            fonte = [it for it in (self.current_display.items or []) if isinstance(it, dict)]
+        if not fonte:
+            fonte = list(self.lines)
+        if not fonte:
+            print_info("Nenhum item para aplicar ação em massa.")
+            return
+        fancy_header(["🧰 AÇÃO EM MASSA (Admin)"], color="bright_cyan")
+        for idx, it in enumerate(fonte, start=1):
+            print(f"{color_text(str(idx).rjust(3), **STYLE['number'])}. {color_text(it.get('nome') or '', color='bright_white', style='bright')} {color_text('(ID:' + str(it.get('id')) + ')', **STYLE['dim'])}")
+        raw = input(color_text("Quais posições? (ex.: 1,3,5 ou all; branco cancela): ", **STYLE["info"])).strip()
+        if not raw:
+            print_info("Ação em massa cancelada.")
+            return
+        if _norm(raw) in ("all", "todos", "todas"):
+            escolhidos = list(fonte)
+        else:
+            posicoes = _parse_positions(raw, len(fonte))
+            if posicoes is None:
+                print_error(f"Posições inválidas. Use números de 1 a {len(fonte)}.")
+                return
+            escolhidos = [fonte[i - 1] for i in posicoes]
+        operacoes = [
+            ("Adicionar tags", "add_tags"),
+            ("Remover tags", "remove_tags"),
+            ("Definir tags (substitui)", "set_tags"),
+            ("Definir status", "set_status"),
+            ("Definir opinião", "set_opiniao"),
+            ("Definir tipo", "set_conteudo"),
+            ("Definir episódio/capítulo", "set_episodio"),
+            ("Incrementar episódio/capítulo", "increment_episodio"),
+            ("Mover para outra lista", "move_to_lista"),
+            ("Adicionar a uma sequência", "add_to_sequence"),
+            ("Remover de uma sequência", "remove_from_sequence"),
+            ("Atualizar capa/sinopse/sinônimos (AniList)", "refresh_media"),
+            ("Excluir itens", "delete"),
+        ]
+        print()
+        for idx, (label, _) in enumerate(operacoes, start=1):
+            print(color_text(f"{idx} - {label}", color="bright_white", style="bright"))
+        escolha = input(color_text("Qual operação? (número): ", **STYLE["info"])).strip()
+        if not escolha.isdigit() or not (1 <= int(escolha) <= len(operacoes)):
+            print_error("Operação inválida.")
+            return
+        label, tipo = operacoes[int(escolha) - 1]
+        operacao = {"type": tipo}
+        if tipo in ("add_tags", "remove_tags", "set_tags"):
+            bruto = input(color_text("Tags (separadas por vírgula): ", **STYLE["info"])).strip()
+            tags = [t.strip() for t in bruto.split(",") if t.strip()]
+            if not tags and tipo != "set_tags":
+                print_error("Informe ao menos uma tag.")
+                return
+            operacao["value"] = tags
+        elif tipo in ("set_status", "set_opiniao", "set_conteudo"):
+            opcoes = {
+                "set_status": ["Vendo", "Lendo", "Assistir", "Ler", "Concluido", "Dropado", "Cancelado", "Conheço"],
+                "set_opiniao": ["Favorito", "Muito Bom", "Recomendo", "Bom", "Mediano", "Ruim", "Horrivel", "Não Vi"],
+                "set_conteudo": ["Anime", "Filme", "Manga", "Manhwa", "Webtoon", "Novel"],
+            }[tipo]
+            valor = _choose_option(opcoes, "Novo valor")
+            if valor is None:
+                return
+            operacao["value"] = valor
+        elif tipo in ("set_episodio", "increment_episodio"):
+            bruto = input(color_text("Valor: ", **STYLE["info"])).strip().replace(",", ".")
+            try:
+                numero = float(bruto)
+            except ValueError:
+                print_error("Valor inválido.")
+                return
+            operacao["value"] = int(numero) if numero.is_integer() else numero
+        elif tipo == "move_to_lista":
+            listas, err = fetch_lists_request()
+            if err:
+                print_error(err)
+                return
+            destino = _choose_from_list([l for l in (listas or []) if str(l.get("id")) != str(self.id)], "Lista destino")
+            if destino is None:
+                return
+            operacao["value"] = destino.get("id")
+        elif tipo in ("add_to_sequence", "remove_from_sequence"):
+            sequencias, err = fetch_sequences_request()
+            if err:
+                print_error(err)
+                return
+            if not sequencias:
+                print_info("Nenhuma sequência cadastrada. Use 'create_sequence <nome>'.")
+                return
+            destino = _choose_from_list(sequencias, "Sequência")
+            if destino is None:
+                return
+            operacao["value"] = destino.get("id")
+        nomes = ", ".join(str(it.get("nome")) for it in escolhidos[:5])
+        if len(escolhidos) > 5:
+            nomes += f" e mais {len(escolhidos) - 5}"
+        print_warning(f"{label} em {len(escolhidos)} item(ns): {nomes}")
+        confirm = input(color_text("Confirmar? (s/N): ", **STYLE["highlight"])).strip().lower()
+        if confirm != "s":
+            print_info("Ação em massa cancelada.")
+            return
+        ids = [it.get("id") for it in escolhidos]
+        data, err = api_json("POST", "/admin/bulk-update",
+                             json={"item_ids": ids, "operations": [operacao]},
+                             timeout=300 if tipo == "refresh_media" else 60)
+        if err:
+            print_error(err)
+            return
+        print_success(f"{(data or {}).get('updated', 0)} item(ns) atualizado(s).")
+        for erro in (data or {}).get("errors", [])[:10]:
+            print_warning(str(erro))
+        self.fetch_and_cache_lines()
+        self.show_lines()
 
     def export_current_display(self, filename_arg=None):
         if not getattr(self, "current_display", None):
@@ -1583,18 +1959,24 @@ class OpenListContext:
         # Pergunta tags
         print_tags_table(all_tags)
         print(color_text("-" * 80, **STYLE["dim"]))
-        tag_choice = input(color_text("Quais tags essa linha vai ter? (digite os números separados por vírgula, ou deixe em branco): ", **STYLE["info"])).strip()
+        tag_choice = input(color_text("Quais tags essa linha vai ter? (números ou nomes, separados por vírgula, ou deixe em branco): ", **STYLE["info"])).strip()
         selected_tags = []
         if tag_choice:
             sorted_tags = sorted(all_tags)
             for part in tag_choice.split(','):
                 part = part.strip()
+                if not part:
+                    continue
                 if part.isdigit():
                     idx = int(part) - 1
                     if 0 <= idx < len(sorted_tags):
                         selected_tags.append(sorted_tags[idx])
                     else:
                         print(color_text(f"⚠️ Número {part} inválido (fora do range). Ignorando.", **STYLE["warning"]))
+                else:
+                    # nome de tag (do sistema ou personalizada, igual ao Admin)
+                    known = next((t for t in all_tags if _norm(t) == _norm(part)), None)
+                    selected_tags.append(known or part)
             if selected_tags:
                 print(color_text(f"✅ Tags selecionadas: {', '.join(selected_tags)}", **STYLE["success"]))
             else:
@@ -1606,11 +1988,12 @@ class OpenListContext:
         # 3) Tipo de mídia
         fancy_header([f"🎬 TIPO DE MÍDIA para '{nome}'"], color="bright_cyan")
         media_options = [
-            ("Anime", "anime"),
-            ("Filme", "filme"),
-            ("Manga", "manga"),
-            ("Manhwa", "manhwa"),
-            ("Webtoon", "webtoon")
+            ("Anime", "Anime"),
+            ("Filme", "Filme"),
+            ("Manga", "Manga"),
+            ("Manhwa", "Manhwa"),
+            ("Webtoon", "Webtoon"),
+            ("Novel", "Novel")
         ]
         for i, (label, _) in enumerate(media_options, 1):
             print(color_text(f"{i} - {label}", color="bright_white", style="bright"))
@@ -1625,21 +2008,23 @@ class OpenListContext:
 
         # 4) Status (baseado no tipo)
         fancy_header([f"📊 STATUS para '{nome}'"], color="bright_magenta")
-        if conteudo in ["anime", "filme"]:
+        if conteudo in ["Anime", "Filme"]:
             status_options = [
-                ("Assistindo", "Assistindo"),
-                ("Concluído", "Concluído"),
+                ("Vendo", "Vendo"),
+                ("Concluído", "Concluido"),
                 ("Assistir", "Assistir"),
                 ("Cancelado", "Cancelado"),
-                ("Dropado", "Dropado")
+                ("Dropado", "Dropado"),
+                ("Conheço", "Conheço")
             ]
         else:
             status_options = [
                 ("Lendo", "Lendo"),
-                ("Concluído", "Concluído"),
+                ("Concluído", "Concluido"),
                 ("Ler", "Ler"),
                 ("Cancelado", "Cancelado"),
-                ("Dropado", "Dropado")
+                ("Dropado", "Dropado"),
+                ("Conheço", "Conheço")
             ]
         for i, (label, _) in enumerate(status_options, 1):
             print(color_text(f"{i} - {label}", color="bright_white", style="bright"))
@@ -1675,7 +2060,7 @@ class OpenListContext:
             ("Bom", "Bom"),
             ("Mediano", "Mediano"),
             ("Ruim", "Ruim"),
-            ("Horrível", "Horrível"),
+            ("Horrível", "Horrivel"),
             ("Não Vi", "Não Vi")
         ]
         for i, (label, _) in enumerate(opiniao_options, 1):
@@ -1689,7 +2074,11 @@ class OpenListContext:
                     break
             print(color_text("Opção inválida. Tente novamente.", **STYLE["error"]))
 
-        # 7) Confirmar e enviar
+        # 7) Alias (opcional)
+        fancy_header([f"🏷️ ALIAS para '{nome}'"], color="bright_cyan")
+        alias = input(color_text("Alias/apelido (deixe em branco se não tiver): ", **STYLE["info"])).strip() or None
+
+        # 8) Confirmar e enviar
         fancy_header(["📋 RESUMO DA CRIAÇÃO"], color="bright_cyan")
         print(color_text(f"📌 Nome: {nome}", color="bright_white", style="bright"))
         print(color_text(f"🏷️ Tags: {tags_str or '(nenhuma)'}", **STYLE["dim"]))
@@ -1697,21 +2086,24 @@ class OpenListContext:
         print(color_text(f"📊 Status: {status}", **STYLE["info"]))
         print(color_text(f"📖 Episódio/Cap: {episodio if episodio is not None else '(não informado)'}", **STYLE["dim"]))
         print(color_text(f"⭐ Opinião: {opiniao}", color="bright_yellow", style="bright"))
+        if alias:
+            print(color_text(f"🏷️ Alias: {alias}", **STYLE["dim"]))
         print(color_text("=" * 80, **STYLE["dim"]))
         confirm = input(color_text("Criar esta linha? (s/N): ", **STYLE["highlight"])).strip().lower()
         if confirm != 's':
             print(color_text("❌ Criação cancelada.", **STYLE["error"]))
             return
 
-        # 8) Enviar para o servidor
+        # 9) Enviar para o servidor
         payload = {
-            "lista_id": self.id,
+            "lista_id": int(self.id),
             "nome": nome,
             "tags": tags_str,
             "conteudo": conteudo,
             "status": status,
             "episodio": episodio,
-            "opiniao": opiniao
+            "opiniao": opiniao,
+            "alias": alias
         }
         
         if is_waiting:
@@ -1721,7 +2113,7 @@ class OpenListContext:
 
         try:
             print(color_text("\n⏳ Enviando para o servidor...", **STYLE["info"]))
-            r = requests.post(url, json=payload, timeout=8)
+            r = api_request("POST", url, json=payload, timeout=8)
             if r.status_code >= 400:
                 print(color_text(f"❌ Erro ao criar linha: {r.status_code} - {r.text}", **STYLE["error"]))
             else:
@@ -1795,7 +2187,7 @@ class OpenListContext:
         url = f"{API_BASE.rstrip('/')}/search_images"
         params = {"q": nome, "type": media_type}
         try:
-            resp = requests.get(url, params=params, timeout=10)
+            resp = api_request("GET", url, params=params, timeout=10)
             if resp.status_code != 200:
                 print_error(f"Erro na API: {resp.status_code} - {resp.text}")
                 return
@@ -1853,6 +2245,13 @@ class ItemContext:
         
         # ====== LINHA 1: Nome ======
         print(f"  {color_text('Nome:', color=label_color)}  {color_text(i.get('nome') or 'N/A', color=value_color, style='bright')}")
+        if i.get('alias'):
+            print(f"  {color_text('Alias:', color=label_color)}  {color_text(i.get('alias'), color=value_color)}")
+        classe = get_classe_extra(i)
+        if classe:
+            print(f"  {color_text('Classe:', color=label_color)}  {color_text(classe, color='bright_magenta', style='bright')}")
+        if i.get('last_highlight') or i.get('created_at'):
+            print(f"  {color_text('Último check:', color=label_color)}  {color_text(i.get('last_highlight') or '-', color=value_color)}  |  {color_text('Criado em:', color=label_color)}  {color_text(i.get('created_at') or '-', color=value_color)}")
         
         # ====== LINHA 2: Conteúdo + Status + Opinião ======
         conteudo = i.get('conteudo') or 'N/A'
@@ -1934,6 +2333,7 @@ class ItemContext:
         # ====== RODAPÉ ======
         print(color_text("═" * 80, color="bright_black", style="dim"))
         print(color_text("  Comandos: next | prev | edit | save | refresh | delete | check | back", color="bright_black", style="dim"))
+        print(color_text("            show_sequences | sequence_add | sequence_remove | fix_media | search_image | translate_sinopse", color="bright_black", style="dim"))
         print(color_text("═" * 80, color="bright_black", style="dim"))
 
     def edit_field(self, field, new_value):
@@ -1950,19 +2350,31 @@ class ItemContext:
             "name": "nome",
         }
         field = aliases.get(field, field)
+        editaveis = ("nome", "alias", "conteudo", "status", "episodio", "opiniao",
+                     "tags", "sinopse", "imagem_url", "sinonimos")
+        if field not in editaveis:
+            return f"Campo '{field}' não editável. Campos: {', '.join(editaveis)}."
+        if field == "sinonimos":
+            separador = ";" if ";" in new_value else ","
+            new_value = [parte.strip() for parte in new_value.split(separador) if parte.strip()]
+        elif new_value.strip() in ("-", "none", "null", "limpar"):
+            new_value = None if field in ("alias", "episodio") else ""
         self.item[field] = new_value
         self.modified = True
-        return f"Campo '{field}' atualizado localmente."
+        return f"Campo '{field}' atualizado localmente. Use 'save' para gravar."
 
     def interactive_edit(self):
-        editable = ["nome","conteudo","status","episodio","opiniao","tags","sinopse","imagem_url","sinonimos"]
+        editable = ["nome","alias","conteudo","status","episodio","opiniao","tags","sinopse","imagem_url","sinonimos"]
         print(color_text("Modo interativo — deixe em branco para manter o valor atual.", **STYLE["info"]))
         for f in editable:
             cur = self.item.get(f, "")
             raw = input(color_text(f"{f} (atual: {cur}) => ", **STYLE["info"])).rstrip("\n")
             if raw != "":
-                if f == "sinonimos" and ";" in raw:
-                    self.item[f] = [s.strip() for s in raw.split(";") if s.strip()]
+                if raw.strip() in ("-", "none", "null", "limpar"):
+                    self.item[f] = None if f in ("alias", "episodio") else ""
+                elif f == "sinonimos":
+                    separador = ";" if ";" in raw else ","
+                    self.item[f] = [parte.strip() for parte in raw.split(separador) if parte.strip()]
                 else:
                     self.item[f] = raw
                 self.modified = True
@@ -1977,80 +2389,235 @@ class ItemContext:
         episodio_value = self.item.get("episodio")
         if isinstance(episodio_value, str):
             episodio_value = episodio_value.strip()
-            try:
-                episodio_value = int(episodio_value)
-            except ValueError:
+            if episodio_value in ("", "-", "none", "null"):
+                episodio_value = None
+            else:
                 try:
-                    episodio_value = float(episodio_value)
+                    episodio_value = int(episodio_value)
                 except ValueError:
-                    pass
-        payload = {
+                    try:
+                        episodio_value = float(episodio_value)
+                    except ValueError:
+                        return False, "Episódio/capítulo inválido."
+        sinonimos = self.item.get("sinonimos") or []
+        if isinstance(sinonimos, str):
+            sinonimos = [parte.strip() for parte in sinonimos.replace(";", ",").split(",") if parte.strip()]
+        core = {
             "nome": self.item.get("nome"),
+            "alias": self.item.get("alias"),
             "conteudo": self.item.get("conteudo"),
             "status": self.item.get("status"),
             "episodio": episodio_value,
             "opiniao": self.item.get("opiniao"),
             "tags": tags_value,
-            "sinopse": self.item.get("sinopse"),
-            "imagem_url": self.item.get("imagem_url"),
-            "sinonimos": self.item.get("sinonimos")
         }
-        payload = {k: v for k, v in payload.items() if v is not None}
-        url = f"{API_BASE.rstrip('/')}/linhas/{self.item['id']}"
-        try:
-            r = requests.put(url, json=payload, timeout=8)
-            if r.status_code >= 400:
-                return False, f"Erro {r.status_code}: {r.text}"
-            self.modified = False
-            return True, f"Salvo com sucesso: {self.item['id']}"
-        except Exception as e:
-            return False, f"Erro de rede: {e}"
+        if self._is_waiting():
+            payload = dict(core)
+            payload["sinopse"] = self.item.get("sinopse") or ""
+            payload["imagem_url"] = self.item.get("imagem_url") or ""
+            payload["sinonimos"] = sinonimos
+            _, err = api_json("PUT", f"/wait/linhas/{self.item['id']}", json=payload, timeout=8)
+            if err:
+                return False, err
+        else:
+            # No principal cada parte tem sua rota: núcleo, detalhes e capa.
+            _, err = api_json("PUT", f"/linhas/{self.item['id']}", json=core, timeout=8)
+            if err:
+                return False, err
+            _, err = api_json("PUT", f"/linhas/{self.item['id']}/details",
+                              json={"sinopse": self.item.get("sinopse") or "", "sinonimos": sinonimos},
+                              timeout=8)
+            if err:
+                return False, f"Núcleo salvo, mas detalhes falharam: {err}"
+            imagem = str(self.item.get("imagem_url") or "").strip()
+            if imagem:
+                _, err = api_json("PUT", f"/linhas/{self.item['id']}/imagem",
+                                  json={"imagem_url": imagem}, timeout=8)
+                if err:
+                    return False, f"Núcleo/detalhes salvos, mas a capa falhou: {err}"
+        self.modified = False
+        return True, f"Salvo com sucesso: {self.item['id']}"
 
     def refresh(self):
         if "id" not in self.item:
             return False, "Item sem ID."
-        url = f"{API_BASE.rstrip('/')}/linhas/{self.item['id']}"
-        try:
-            r = requests.get(url, timeout=6)
-            if r.status_code >= 400:
-                return False, f"Erro {r.status_code}: {r.text}"
-            new = r.json()
-            if isinstance(new, dict):
-                self.item = new
+        # Não há GET de item solto: recarrega a lista do pai e acha o item.
+        ok, err = self.parent.fetch_and_cache_lines()
+        if not ok:
+            return False, err or "Erro ao recarregar a lista."
+        for linha in self.parent.lines:
+            if str(linha.get("id")) == str(self.item.get("id")):
+                self.item = dict(linha)
+                self.modified = False
                 return True, "Dados atualizados do servidor."
-            return False, "Resposta inesperada do servidor."
-        except Exception as e:
-            return False, f"Erro de rede: {e}"
+        return False, "Item não encontrado mais na lista (foi excluído/movido?)."
 
     def delete(self):
         if "id" not in self.item:
             return False, "Item sem ID."
-        url = f"{API_BASE.rstrip('/')}/linhas/{self.item['id']}"
-        try:
-            r = requests.delete(url, timeout=6)
-            if r.status_code >= 400:
-                return False, f"Erro {r.status_code}: {r.text}"
-            return True, "Excluído com sucesso."
-        except Exception as e:
-            return False, f"Erro de rede: {e}"
+        path = f"/wait/linhas/{self.item['id']}" if self._is_waiting() else f"/linhas/{self.item['id']}"
+        _, err = api_json("DELETE", path, timeout=8)
+        if err:
+            return False, err
+        return True, "Excluído com sucesso."
 
     def check(self):
         if "id" not in self.item:
             return False, "Item sem ID."
-        url = f"{API_BASE.rstrip('/')}/highlighted/{self.item['id']}"
-        try:
-            r = requests.post(url, timeout=8)
-            if r.status_code >= 400:
-                return False, f"Erro {r.status_code}: {r.text}"
-            try:
-                payload = r.json()
-                if isinstance(payload, dict) and "mensagem" in payload:
-                    self.item["last_highlight"] = payload.get("last_highlight", self.item.get("last_highlight"))
-            except Exception:
-                pass
-            return True, "Highlight atualizado com sucesso."
-        except Exception as e:
-            return False, f"Erro de rede: {e}"
+        if self._is_waiting():
+            return False, "Highlight é do banco principal; este item é de espera."
+        data, err = api_json("POST", f"/highlighted/{self.item['id']}", timeout=8)
+        if err:
+            return False, err
+        if isinstance(data, dict) and data.get("last_highlight"):
+            self.item["last_highlight"] = data["last_highlight"]
+        return True, "Highlight atualizado com sucesso."
+
+    # ============================================================
+    # Sequências / correção / tradução (funções que vieram do web)
+    # ============================================================
+    def _is_waiting(self):
+        return bool(getattr(self.parent, "is_waiting", False))
+
+    def show_sequences(self):
+        if self._is_waiting():
+            print_warning("Sequências são do banco principal; este item é de espera.")
+            return
+        data, err = api_json("GET", f"/linhas/{self.item.get('id')}/sequencias", timeout=8)
+        if err:
+            print_error(err)
+            return
+        sequencias = (data or {}).get("sequencias", [])
+        fancy_header([f"🔗 SEQUÊNCIAS DE '{self.item.get('nome')}'"], color="bright_cyan")
+        if not sequencias:
+            print_info("Este item não está em nenhuma sequência.")
+            return
+        for seq in sequencias:
+            print(f"{color_text(str(seq.get('id')).rjust(3), **STYLE['number'])}. {color_text(seq.get('nome') or '', color='bright_white', style='bright')} {color_text('(ordem ' + str(seq.get('ordem')) + ')', **STYLE['dim'])}")
+
+    def sequence_add(self):
+        if self._is_waiting():
+            print_warning("Sequências são do banco principal; este item é de espera.")
+            return
+        sequencias, err = fetch_sequences_request()
+        if err:
+            print_error(err)
+            return
+        if not sequencias:
+            print_info("Nenhuma sequência cadastrada. Use 'create_sequence <nome>' no menu principal.")
+            return
+        destino = _choose_from_list(sequencias, "Adicionar a qual sequência?")
+        if destino is None:
+            return
+        _, err = api_json("POST", f"/sequencias/{destino.get('id')}/itens",
+                          json={"linha_id": self.item.get("id")}, timeout=8)
+        if err:
+            print_error(err)
+            return
+        print_success(f"Adicionado a '{destino.get('nome')}'.")
+
+    def sequence_remove(self):
+        if self._is_waiting():
+            print_warning("Sequências são do banco principal; este item é de espera.")
+            return
+        data, err = api_json("GET", f"/linhas/{self.item.get('id')}/sequencias", timeout=8)
+        if err:
+            print_error(err)
+            return
+        sequencias = (data or {}).get("sequencias", [])
+        if not sequencias:
+            print_info("Este item não está em nenhuma sequência.")
+            return
+        destino = _choose_from_list(sequencias, "Remover de qual sequência?")
+        if destino is None:
+            return
+        _, err = api_json("DELETE", f"/sequencias/{destino.get('id')}/itens/{self.item.get('id')}", timeout=8)
+        if err:
+            print_error(err)
+            return
+        print_success(f"Removido de '{destino.get('nome')}'.")
+
+    def fix_media(self):
+        """Igual ao corrigirItem do web: só preenche capa/sinopse/sinônimos que faltam."""
+        if self._is_waiting():
+            print_warning("Correção pela AniList é do banco principal; este item é de espera.")
+            return False, "Item de espera."
+        data, err = api_json("POST", "/admin/bulk-update",
+                             json={"item_ids": [self.item.get("id")],
+                                   "operations": [{"type": "refresh_media"}]},
+                             timeout=120)
+        if err:
+            return False, err
+        if (data or {}).get("errors"):
+            return False, "; ".join(str(e) for e in data["errors"])
+        if not (data or {}).get("updated"):
+            return True, "Nada faltando (ou a AniList não retornou dados novos)."
+        ok, msg = self.refresh()
+        return True, "Capa/sinopse/sinônimos atualizados." if ok else f"Atualizado, mas não recarreguei: {msg}"
+
+    def search_image_and_set(self):
+        nome = self.item.get("nome") or ""
+        media_type = "anime" if _norm(self.item.get("conteudo") or "") in ("anime", "filme") else "manga"
+        data, err = api_json("GET", "/search_images", params={"q": nome, "type": media_type}, timeout=15)
+        if err:
+            print_error(err)
+            return
+        urls = (data or {}).get("image_urls", [])
+        fancy_header([f"📸 CAPAS PARA '{nome}'"], color="bright_cyan")
+        for idx, url in enumerate(urls, start=1):
+            print(f"{color_text(str(idx).rjust(3), **STYLE['number'])}. {color_text(url, color='bright_blue')}")
+        if not urls:
+            print_warning("Nenhuma capa encontrada na AniList.")
+        escolha = input(color_text("Número da capa, uma URL colada, ou branco cancela: ", **STYLE["info"])).strip()
+        if not escolha:
+            print_info("Cancelado.")
+            return
+        if escolha.isdigit() and 1 <= int(escolha) <= len(urls):
+            nova_url = urls[int(escolha) - 1]
+        elif escolha.startswith(("http://", "https://")):
+            nova_url = escolha
+        else:
+            print_error("Escolha inválida.")
+            return
+        if self._is_waiting():
+            _, err = api_json("PUT", f"/wait/linhas/{self.item.get('id')}",
+                              json={"imagem_url": nova_url}, timeout=8)
+        else:
+            _, err = api_json("PUT", f"/linhas/{self.item.get('id')}/imagem",
+                              json={"imagem_url": nova_url}, timeout=8)
+        if err:
+            print_error(err)
+            return
+        self.item["imagem_url"] = nova_url
+        print_success("Capa atualizada.")
+
+    def translate_sinopse(self):
+        sinopse = str(self.item.get("sinopse") or "").strip()
+        if not sinopse:
+            print_warning("Este item não tem sinopse para traduzir.")
+            return
+        data, err = api_json("POST", "/translate", json={"text": sinopse, "target_lang": "pt"}, timeout=30)
+        if err:
+            print_error(err)
+            return
+        traducao = (data or {}).get("traducao") or ""
+        if not traducao:
+            print_warning("A tradução voltou vazia.")
+            return
+        fancy_header(["🌐 SINOPSE TRADUZIDA"], color="bright_cyan")
+        for j in range(0, len(traducao), 76):
+            print(color_text(f"    {traducao[j:j + 76]}", color="white"))
+        confirm = input(color_text("Substituir a sinopse pela tradução e salvar? (s/N): ", **STYLE["highlight"])).strip().lower()
+        if confirm != "s":
+            print_info("Tradução não salva.")
+            return
+        self.item["sinopse"] = traducao
+        self.modified = True
+        ok, msg = self.save()
+        if ok:
+            print_success("Sinopse traduzida e salva.")
+        else:
+            print_error(f"Erro ao salvar: {msg}")
 
     def open_adjacent(self, offset):
         target_idx = self.index_in_view - 1 + offset
@@ -2114,10 +2681,11 @@ def cmd_open_list(raw_name, is_waiting=False):
                   (" (ESPERA)" if is_waiting else "")], color="bright_green")
     return ctx
 
-def cmd_delete_list(raw_name):
+def cmd_delete_list(raw_name, is_waiting=False):
     key = raw_name.strip()
     key_norm = _norm_command_name(key)
-    (listas, err) = with_minimum_spinner(lambda: fetch_lists_request(), text=f"Procurando lista '{key}'...", min_seconds=0.6)
+    buscar = fetch_wait_lists_request if is_waiting else fetch_lists_request
+    (listas, err) = with_minimum_spinner(lambda: buscar(), text=f"Procurando lista '{key}'...", min_seconds=0.6)
     if err:
         print_error(f"Erro ao buscar listas: {err}")
         return False
@@ -2149,9 +2717,9 @@ def cmd_delete_list(raw_name):
     if confirm != 'y':
         print_info("Operação cancelada.")
         return False
-    url = f"{API_BASE.rstrip('/')}/listas/{match.get('id')}"
+    url = f"{API_BASE.rstrip('/')}/{'wait/listas' if is_waiting else 'listas'}/{match.get('id')}"
     try:
-        r = requests.delete(url, timeout=8)
+        r = api_request("DELETE", url, timeout=8)
         if r.status_code >= 400:
             print_error(f"Erro ao deletar lista: HTTP {r.status_code} - {getattr(r, 'text', '')}")
             return False
@@ -2165,7 +2733,7 @@ def cmd_create_list(nome, is_waiting=False):
     """Cria uma nova lista (principal ou espera)."""
     url = f"{API_BASE.rstrip('/')}/wait/listas" if is_waiting else f"{API_BASE.rstrip('/')}/listas"
     try:
-        r = requests.post(url, json={"nome": nome}, timeout=6)
+        r = api_request("POST", url, json={"nome": nome}, timeout=6)
         if r.status_code >= 400:
             print_error(f"Erro ao criar lista: {r.status_code} - {r.text}")
         else:
@@ -2290,7 +2858,7 @@ def cmd_migrate_wait(wait_list_id=None):
     }
     try:
         print(color_text("\n⏳ Migrando...", **STYLE["info"]))
-        r = requests.post(url, json=payload, timeout=60)
+        r = api_request("POST", url, json=payload, timeout=60)
         if r.status_code != 200:
             print_error(f"Erro na migração: {r.status_code} - {r.text}")
             return
@@ -2404,7 +2972,7 @@ def cmd_move():
     }
     try:
         print(color_text("\n⏳ Movendo...", **STYLE["info"]))
-        r = requests.post(url, json=payload, timeout=60)
+        r = api_request("POST", url, json=payload, timeout=60)
         if r.status_code != 200:
             print_error(f"Erro na movimentação: {r.status_code} - {r.text}")
             return
@@ -2416,6 +2984,370 @@ def cmd_move():
                 print(color_text(f"  - {erro}", **STYLE["dim"]))
     except Exception as e:
         print_error(f"Erro de rede: {e}")
+
+# -------------------------
+# Sequências, Admin e utilidades (funções que vieram do web)
+# -------------------------
+def get_classe_extra(item):
+    """Classe especial do item, igual ao getClasseExtra do web (utils.js)."""
+    if not isinstance(item, dict):
+        return ""
+    tags = {t.strip() for t in (item.get("tags") or "").split(",") if t.strip()}
+    def has(*nomes):
+        return any(n in tags for n in nomes)
+    romance_forte = has("Beijo") and has("Romance do bom") and has("Namoro", "Casamento", "Noivado")
+    if has("Goat") and romance_forte:
+        return "BestLove"
+    if has("Goat"):
+        return "Goat"
+    if str(item.get("status") or "").strip() == "Cancelado":
+        return "Cancelado"
+    if romance_forte:
+        return "Love"
+    if has("Ecchi") and has("Nudez", "Censurado") and (
+        has("Incesto", "Sexo", "Yuri", "Vida Escolar", "Dormitorios")
+        or str(item.get("opiniao") or "").strip() in ("Mediano", "Ruim", "Horrivel")
+    ):
+        return "Putaria"
+    if has("Ação", "Shounen") and has("Ação") and has("Shounen") \
+            and str(item.get("opiniao") or "").strip() in ("Recomendo", "Muito Bom", "Bom", "Favorito") \
+            and not has("Dormitorio", "Dormitorios") \
+            and not (has("Fez Filho(s)") and has("Gravidez")):
+        return "Pika"
+    return ""
+
+def _parse_positions(raw, total):
+    """'1,3,5' -> [1,3,5] válido dentro de 1..total, ou None."""
+    posicoes = []
+    for parte in str(raw).replace(";", ",").split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        if not parte.isdigit():
+            return None
+        numero = int(parte)
+        if numero < 1 or numero > total:
+            return None
+        if numero not in posicoes:
+            posicoes.append(numero)
+    return posicoes or None
+
+def _parse_ids(raw):
+    ids = []
+    for parte in str(raw).replace(";", ",").replace(" ", ",").split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        if not parte.isdigit() or int(parte) <= 0:
+            return None
+        if int(parte) not in ids:
+            ids.append(int(parte))
+    return ids or None
+
+def _choose_option(opcoes, titulo):
+    print(color_text(f"\n{titulo}:", **STYLE["info"]))
+    for idx, opcao in enumerate(opcoes, start=1):
+        print(color_text(f"{idx} - {opcao}", color="bright_white", style="bright"))
+    escolha = input(color_text("Número (branco cancela): ", **STYLE["info"])).strip()
+    if not escolha:
+        print_info("Cancelado.")
+        return None
+    if escolha.isdigit() and 1 <= int(escolha) <= len(opcoes):
+        return opcoes[int(escolha) - 1]
+    print_error("Opção inválida.")
+    return None
+
+def _choose_from_list(itens, titulo):
+    if not itens:
+        print_info(f"Nenhum item em {titulo}.")
+        return None
+    print(color_text(f"\n{titulo}:", **STYLE["info"]))
+    for idx, item in enumerate(itens, start=1):
+        extra = ""
+        if item.get("total_itens") is not None:
+            extra = f" ({item.get('total_itens')} item(ns))"
+        print(f"{color_text(str(idx).rjust(3), **STYLE['number'])}. {color_text(item.get('nome') or '', color='bright_white', style='bright')}{extra} {color_text('(ID:' + str(item.get('id')) + ')', **STYLE['dim'])}")
+    escolha = input(color_text("Número (branco cancela): ", **STYLE["info"])).strip()
+    if not escolha:
+        print_info("Cancelado.")
+        return None
+    if escolha.isdigit() and 1 <= int(escolha) <= len(itens):
+        return itens[int(escolha) - 1]
+    print_error("Opção inválida.")
+    return None
+
+def _write_json_export(items, filename_arg=None, default_name="itens.json"):
+    if filename_arg:
+        filename = filename_arg.strip()
+    else:
+        raw = input(color_text(f"Nome do arquivo (enter={default_name}): ", **STYLE["info"])).strip()
+        filename = raw or default_name
+    if not filename.lower().endswith(".json"):
+        filename += ".json"
+    try:
+        with open(filename, "w", encoding="utf-8") as fh:
+            json.dump(items, fh, ensure_ascii=False, indent=2)
+    except OSError as e:
+        return False, f"Erro ao salvar: {e}"
+    return True, f"{len(items)} item(ns) exportado(s): {os.path.abspath(filename)}"
+
+def fetch_sequences_request():
+    return api_json("GET", "/sequencias", timeout=8)
+
+def _resolve_sequence(key):
+    sequencias, err = fetch_sequences_request()
+    if err:
+        print_error(err)
+        return None
+    key = str(key).strip()
+    key_norm = _norm_command_name(key)
+    parciais = []
+    for seq in sequencias or []:
+        if str(seq.get("id")) == key or _norm_command_name(seq.get("nome") or "") == key_norm:
+            return seq
+        if key_norm and key_norm in _norm_command_name(seq.get("nome") or ""):
+            parciais.append(seq)
+    if len(parciais) == 1:
+        return parciais[0]
+    if len(parciais) > 1:
+        print_warning("Várias sequências correspondem: " + ", ".join(
+            f"{s.get('id')}:{s.get('nome')}" for s in parciais[:5]))
+        return None
+    print_error(f"Sequência '{key}' não encontrada. Use 'show_sequences'.")
+    return None
+
+def cmd_show_sequences():
+    sequencias, err = fetch_sequences_request()
+    if err:
+        print_error(err)
+        return
+    fancy_header(["🔗 SEQUÊNCIAS"], color="bright_cyan")
+    if not sequencias:
+        print_info("Nenhuma sequência cadastrada. Use 'create_sequence <nome>'.")
+        return
+    for seq in sequencias:
+        print(f"{color_text(str(seq.get('id')).rjust(3), **STYLE['number'])}. {color_text(seq.get('nome') or '', color='bright_white', style='bright')} {color_text('(' + str(seq.get('total_itens', 0)) + ' item(ns))', **STYLE['dim'])}")
+        if seq.get("descricao"):
+            print(color_text(f"     {seq['descricao']}", **STYLE["dim"]))
+
+def cmd_create_sequence(nome):
+    descricao = input(color_text("Descrição (opcional, branco pula): ", **STYLE["info"])).strip()
+    data, err = api_json("POST", "/sequencias", json={"nome": nome, "descricao": descricao}, timeout=8)
+    if err:
+        print_error(err)
+        return
+    print_success(f"Sequência '{nome}' criada (ID: {(data or {}).get('id')}).")
+
+def cmd_open_sequence(key):
+    seq = _resolve_sequence(key)
+    if not seq:
+        return
+    data, err = api_json("GET", f"/sequencias/{seq.get('id')}", timeout=8)
+    if err:
+        print_error(err)
+        return
+    itens = (data or {}).get("itens", [])
+    fancy_header([f"🔗 SEQUÊNCIA: {seq.get('nome')} (ID {seq.get('id')})"], color="bright_cyan")
+    if seq.get("descricao"):
+        print(color_text(f"  {seq['descricao']}", **STYLE["dim"]))
+    if not itens:
+        print_info("Sequência vazia. Adicione com 'sequence_add <seq_id> <item_id,...>'.")
+        return
+    for it in itens:
+        ep = f" · {it.get('episodio')}" if it.get("episodio") is not None else ""
+        print(f"{color_text(str(it.get('ordem')).rjust(3), **STYLE['number'])}. {color_text(it.get('nome') or '', color='bright_white', style='bright')} {color_text('[' + str(it.get('conteudo') or '') + ' · ' + str(it.get('status') or '') + ep + ' · ' + str(it.get('opiniao') or '') + ']', **STYLE['dim'])} {color_text('(ID:' + str(it.get('id')) + ', lista ' + str(it.get('lista_id')) + ')', **STYLE['dim'])}")
+
+def cmd_delete_sequence(key):
+    seq = _resolve_sequence(key)
+    if not seq:
+        return
+    confirm = input(color_text(f"⚠️ Apagar a sequência '{seq.get('nome')}'? Os itens continuam nas listas. (y/N): ", **STYLE["warning"])).strip().lower()
+    if confirm != "y":
+        print_info("Operação cancelada.")
+        return
+    _, err = api_json("DELETE", f"/sequencias/{seq.get('id')}", timeout=8)
+    if err:
+        print_error(err)
+        return
+    print_success(f"Sequência '{seq.get('nome')}' apagada.")
+
+def cmd_sequence_items(action, seq_key, ids_raw):
+    seq = _resolve_sequence(seq_key)
+    if not seq:
+        return
+    ids = _parse_ids(ids_raw)
+    if not ids:
+        print_error("Informe os IDs dos itens separados por vírgula. Ex.: sequence_add 2 10,11,12")
+        return
+    ok = 0
+    for item_id in ids:
+        if action == "add":
+            _, err = api_json("POST", f"/sequencias/{seq.get('id')}/itens",
+                              json={"linha_id": item_id}, timeout=8)
+        else:
+            _, err = api_json("DELETE", f"/sequencias/{seq.get('id')}/itens/{item_id}", timeout=8)
+        if err:
+            print_error(f"Item {item_id}: {err}")
+        else:
+            ok += 1
+    verbo = "adicionado(s) a" if action == "add" else "removido(s) de"
+    print_success(f"{ok} item(ns) {verbo} '{seq.get('nome')}'.")
+
+def cmd_sequence_order(seq_key, ids_raw):
+    seq = _resolve_sequence(seq_key)
+    if not seq:
+        return
+    ids = _parse_ids(ids_raw)
+    if not ids:
+        print_error("Informe a ordem completa com os IDs separados por vírgula.")
+        return
+    payload = [{"linha_id": item_id, "nova_ordem": ordem} for ordem, item_id in enumerate(ids, start=1)]
+    _, err = api_json("PUT", f"/sequencias/{seq.get('id')}/ordem", json=payload, timeout=8)
+    if err:
+        print_error(err + " (a ordem precisa incluir todos os itens da sequência, sem extras)")
+        return
+    print_success(f"Ordem de '{seq.get('nome')}' atualizada.")
+    cmd_open_sequence(str(seq.get("id")))
+
+def _fetch_admin_data():
+    data, err = api_json("GET", "/admin/data", timeout=15)
+    if err:
+        print_error(err)
+        return None
+    return data or {}
+
+def cmd_admin_stats():
+    data = _fetch_admin_data()
+    if data is None:
+        return
+    items = data.get("items", [])
+    sem_imagem = sum(1 for i in items if not i.get("imagem_url") or "placeholder" in str(i.get("imagem_url")))
+    sem_sinopse = sum(1 for i in items if not str(i.get("sinopse") or "").strip())
+    sem_sequencia = sum(1 for i in items if not i.get("sequencias"))
+    fancy_header(["🛠️ ADMIN - ESTATÍSTICAS"], color="bright_cyan")
+    print(color_text(f"  Total: {len(items)} item(ns) em {len(data.get('listas', []))} lista(s) e {len(data.get('sequencias', []))} sequência(s)", color="bright_white", style="bright"))
+    print(color_text(f"  Sem imagem: {sem_imagem} · Sem sinopse: {sem_sinopse} · Sem sequência: {sem_sequencia}", **STYLE["warning"]))
+    for titulo, campo in (("Tipo", "conteudo"), ("Status", "status"), ("Opinião", "opiniao")):
+        contagem = {}
+        for it in items:
+            valor = str(it.get(campo) or "(vazio)")
+            contagem[valor] = contagem.get(valor, 0) + 1
+        partes = ", ".join(f"{nome}: {qtd}" for nome, qtd in sorted(contagem.items(), key=lambda kv: -kv[1]))
+        print(color_text(f"  {titulo}: {partes}", **STYLE["dim"]))
+
+def _normalize_dup_name(nome):
+    """Mesma normalização do Admin: sem acento/pontuação e sem numeral romano solto."""
+    texto = _norm(nome or "")
+    texto = re.sub(r"\b(i{1,3}|iv|v|vi{0,3}|ix|x)\b", "", texto)
+    texto = re.sub(r"[^\w\s]", "", texto)
+    return re.sub(r"\s+", " ", texto).strip()
+
+def cmd_duplicates():
+    data = _fetch_admin_data()
+    if data is None:
+        return
+    grupos = {}
+    for item in data.get("items", []):
+        grupos.setdefault(_normalize_dup_name(item.get("nome")), []).append(item)
+    duplicados = [g for g in grupos.values() if len(g) > 1]
+    fancy_header([f"👯 POSSÍVEIS DUPLICADOS ({len(duplicados)} grupo(s))"], color="bright_yellow")
+    if not duplicados:
+        print_success("Nenhum duplicado encontrado. 🎉")
+        return
+    numerados = []
+    for grupo in duplicados:
+        print(color_text(f"  Normalizado: {_normalize_dup_name(grupo[0].get('nome'))}", **STYLE["dim"]))
+        for item in grupo:
+            numerados.append(item)
+            print(f"{color_text(str(len(numerados)).rjust(3), **STYLE['number'])}. #{item.get('id')} · {color_text(item.get('nome') or '', color='bright_white', style='bright')} {color_text('(' + str(item.get('lista_nome') or '') + ' · ' + str(item.get('conteudo') or '') + ' · ' + str(item.get('status') or '') + ')', **STYLE['dim'])}")
+        print()
+    excedentes = []
+    posicao = 0
+    for grupo in duplicados:
+        for _ in grupo:
+            posicao += 1
+        excedentes.extend(range(posicao - len(grupo) + 2, posicao + 1))
+    print_info(f"Sugestão (mantém o 1º de cada grupo): excluir posições {', '.join(map(str, excedentes))}")
+    raw = input(color_text("Quais posições excluir? (ex.: 2,5; branco cancela): ", **STYLE["info"])).strip()
+    if not raw:
+        print_info("Nada excluído.")
+        return
+    posicoes = _parse_positions(raw, len(numerados))
+    if posicoes is None:
+        print_error("Posições inválidas.")
+        return
+    ids = [numerados[i - 1].get("id") for i in posicoes]
+    for grupo in duplicados:
+        if all(item.get("id") in ids for item in grupo):
+            print_error("Mantenha ao menos um item de cada grupo.")
+            return
+    confirm = input(color_text(f"⚠️ Excluir {len(ids)} duplicado(s) definitivamente? (y/N): ", **STYLE["warning"])).strip().lower()
+    if confirm != "y":
+        print_info("Operação cancelada.")
+        return
+    data, err = api_json("POST", "/admin/bulk-update",
+                         json={"item_ids": ids, "operations": [{"type": "delete"}]}, timeout=60)
+    if err:
+        print_error(err)
+        return
+    print_success(f"{(data or {}).get('updated', 0)} duplicado(s) excluído(s).")
+
+def cmd_export_json_global(filename_arg=None):
+    data = _fetch_admin_data()
+    if data is None:
+        return
+    ok, msg = _write_json_export(data.get("items", []), filename_arg, default_name="list-it-itens.json")
+    if ok:
+        print_success(msg)
+    else:
+        print_error(msg)
+
+def cmd_migrate_all_wait(args):
+    dry_run = any(_norm(a) in ("--dry-run", "dry-run", "simular") for a in args)
+    lista_id = None
+    for arg in args:
+        if str(arg).isdigit():
+            lista_id = int(arg)
+    payload = {"dry_run": dry_run}
+    if lista_id:
+        payload["lista_id"] = lista_id
+    alvo = f"a lista de espera {lista_id}" if lista_id else "todas as listas de espera"
+    if dry_run:
+        print_info(f"Simulando migração de {alvo} (nada será alterado)...")
+    else:
+        confirm = input(color_text(f"⚠️ Migrar {alvo} para o principal de uma vez? (s/N): ", **STYLE["warning"])).strip().lower()
+        if confirm != "s":
+            print_info("Migração cancelada.")
+            return
+        print_info("Migrando... isso pode demorar se houver muita busca na AniList.")
+    data, err = api_json("POST", "/migrate/wait/to/main", json=payload, timeout=600)
+    if err:
+        print_error(err)
+        return
+    data = data or {}
+    print_success(data.get("mensagem") or "Migração concluída.")
+    print_info(f"Listas: {data.get('listas_migradas', 0)} · Linhas: {data.get('linhas_migradas', 0)} · Erros: {data.get('linhas_com_erro', 0)}")
+    for detalhe in data.get("detalhes", [])[:20]:
+        print(color_text(f"  - {detalhe}", **STYLE["dim"]))
+    for erro in data.get("erros", [])[:10]:
+        print_warning(str(erro))
+
+def cmd_refresh_global(kind):
+    if kind == "images":
+        path, texto = "/refresh_images", "Buscar capa de novo pra todos os itens sem imagem/placeholder?"
+    else:
+        path, texto = "/refresh_details", "Buscar sinopse/sinônimos de novo pra todos os itens faltando?"
+    confirm = input(color_text(f"⚠️ {texto} Pode demorar. (s/N): ", **STYLE["warning"])).strip().lower()
+    if confirm != "s":
+        print_info("Operação cancelada.")
+        return
+    print_info("Buscando na AniList...")
+    data, err = api_json("POST", path, json={}, timeout=600)
+    if err:
+        print_error(err)
+        return
+    data = data or {}
+    print_success(data.get("mensagem") or f"{data.get('updated', 0)} item(ns) atualizado(s).")
 
 def print_welcome_banner():
     ascii_art = r"""
@@ -2444,7 +3376,7 @@ def cmd_clear_wait():
     if confirm == "y":
         url = f"{API_BASE.rstrip('/')}/wait/clear?confirm=true"
         try:
-            r = requests.delete(url, timeout=10)
+            r = api_request("DELETE", url, timeout=10)
             if r.status_code == 200:
                 print_success("Banco de espera limpo com sucesso.")
             else:
@@ -2514,6 +3446,64 @@ def parse_command(line):
 # -------------------------
 # Loop principal
 # -------------------------
+def handle_global_command(cmd, args):
+    """Comandos de sequências/Admin/migração, válidos em qualquer contexto.
+
+    Retorna True se o comando foi tratado aqui.
+    """
+    if cmd == "delete_wait_list":
+        if not args:
+            print_error("Uso: delete_wait_list <id|nome>")
+        else:
+            cmd_delete_list(" ".join(args), is_waiting=True)
+        return True
+    if cmd == "migrate_all_wait":
+        cmd_migrate_all_wait(args)
+        return True
+    if cmd == "show_sequences":
+        cmd_show_sequences()
+        return True
+    if cmd == "create_sequence":
+        if not args:
+            print_error("Uso: create_sequence <nome>")
+        else:
+            cmd_create_sequence(" ".join(args))
+        return True
+    if cmd == "open_sequence":
+        if not args:
+            print_error("Uso: open_sequence <id|nome>")
+        else:
+            cmd_open_sequence(" ".join(args))
+        return True
+    if cmd == "delete_sequence":
+        if not args:
+            print_error("Uso: delete_sequence <id|nome>")
+        else:
+            cmd_delete_sequence(" ".join(args))
+        return True
+    if cmd in ("sequence_add", "sequence_remove", "sequence_order"):
+        if len(args) < 2:
+            print_error(f"Uso: {cmd} <seq_id> <item_id,item_id,...>")
+        elif cmd == "sequence_order":
+            cmd_sequence_order(args[0], ",".join(args[1:]))
+        else:
+            cmd_sequence_items("add" if cmd == "sequence_add" else "remove",
+                               args[0], ",".join(args[1:]))
+        return True
+    if cmd == "admin_stats":
+        cmd_admin_stats()
+        return True
+    if cmd == "duplicates":
+        cmd_duplicates()
+        return True
+    if cmd == "refresh_images":
+        cmd_refresh_global("images")
+        return True
+    if cmd == "refresh_details":
+        cmd_refresh_global("details")
+        return True
+    return False
+
 def main():
     
     current_ctx = None
@@ -2621,6 +3611,13 @@ def main():
                     cmd_clear_wait()
                     continue
 
+                if cmd == "export_json":
+                    cmd_export_json_global(args[0] if args else None)
+                    continue
+
+                if handle_global_command(cmd, args):
+                    continue
+
                 if cmd in ("clear", "cls"):
                     clear_screen()
                     continue
@@ -2651,7 +3648,10 @@ def main():
                     print_error("Uso: test_api_img <nome>")
                     continue
                 nome = " ".join(args)
-                current_ctx.test_api_image(nome)
+                if isinstance(current_ctx, OpenListContext):
+                    current_ctx.test_api_image(nome)
+                else:
+                    print_error("Este comando só pode ser usado dentro de uma lista aberta. No item, use 'search_image'.")
                 continue
 
             if cmd == "create_wait_line":
@@ -2753,6 +3753,34 @@ def main():
                         print_error(f"Erro: {msg}")
                     continue
 
+                if cmd == "show_sequences":
+                    current_ctx.show_sequences()
+                    continue
+
+                if cmd == "sequence_add" and not args:
+                    current_ctx.sequence_add()
+                    continue
+
+                if cmd == "sequence_remove" and not args:
+                    current_ctx.sequence_remove()
+                    continue
+
+                if cmd == "fix_media":
+                    ok, msg = current_ctx.fix_media()
+                    if ok:
+                        print_success(msg)
+                    else:
+                        print_error(msg)
+                    continue
+
+                if cmd == "search_image":
+                    current_ctx.search_image_and_set()
+                    continue
+
+                if cmd == "translate_sinopse":
+                    current_ctx.translate_sinopse()
+                    continue
+
                 if cmd in ("back", "b"):
                     fancy_header([f"⬅️ Voltando para '{current_ctx.parent.name}'"], color="bright_cyan")
                     current_ctx = current_ctx.parent
@@ -2760,10 +3788,59 @@ def main():
 
                 # se não tratado, cai no próximo bloco
 
+            if isinstance(current_ctx, ItemContext) and handle_global_command(cmd, args):
+                continue
+
             # Comandos de lista (OpenListContext)
             if isinstance(current_ctx, OpenListContext):
                 # Tratamento de navegação da exibição atual
                 if current_ctx.current_display and current_ctx.current_display.handle_command(cmd, args):
+                    continue
+
+                if cmd in ("highlights", "show_highlights"):
+                    current_ctx.show_highlights()
+                    continue
+
+                if cmd == "verify_highlights":
+                    current_ctx.verify_highlights(" ".join(args))
+                    continue
+
+                if cmd in ("show_missing", "faltantes"):
+                    current_ctx.show_missing()
+                    continue
+
+                if cmd == "fix_missing":
+                    current_ctx.fix_missing()
+                    continue
+
+                if cmd == "stats":
+                    current_ctx.show_stats()
+                    continue
+
+                if cmd == "bulk":
+                    current_ctx.bulk_interactive()
+                    continue
+
+                if cmd == "toggle_censure":
+                    current_ctx.toggle_censure()
+                    continue
+
+                if cmd == "show_classe":
+                    if not args:
+                        print_info("Uso: show_classe <Love|BestLove|Goat|Putaria|Pika|Cancelado>")
+                    else:
+                        current_ctx.show_por_classe(" ".join(args))
+                    continue
+
+                if cmd == "export_json":
+                    ok, msg = current_ctx.export_json(args[0] if args else None)
+                    if ok:
+                        print_success(msg)
+                    else:
+                        print_error(f"Erro: {msg}")
+                    continue
+
+                if handle_global_command(cmd, args):
                     continue
 
                 if cmd.startswith("sort_"):
@@ -2778,7 +3855,7 @@ def main():
                     method_key = method
                     if method == "rate" and reverse_flag:
                         method_key = "rate -r"
-                    if method_key in ("0-9", "9-0", "a-z", "z-a", "rate", "rate -r"):
+                    if method_key in ("0-9", "9-0", "a-z", "z-a", "rate", "rate -r", "ep", "ep-desc"):
                         msg = current_ctx.current_display.apply_sort(method_key)
                         print_info(msg)
                         current_ctx.current_display.render_page(1)
@@ -2847,11 +3924,11 @@ def main():
                         if tag_correspondente:
                             current_ctx.show_por_tag(tag_correspondente)
                             continue
-                    content_commands = {"anime":"anime","filme":"filme","manga":"manga","manhwa":"manhwa","webtoon":"webtoon"}
+                    content_commands = {"anime":"anime","filme":"filme","manga":"manga","manhwa":"manhwa","webtoon":"webtoon","novel":"novel"}
                     if resto_comando in content_commands:
                         current_ctx.show_por_content(content_commands[resto_comando])
                         continue
-                    status_commands = {"seeing":"vendo","finished":"concluido","canceled":"cancelado","see":"assistir","know":"conheço","dropped":"dropado","lendo":"lendo"}
+                    status_commands = {"seeing":"vendo","vendo":"vendo","assistindo":"vendo","finished":"concluido","concluido":"concluido","canceled":"cancelado","cancelado":"cancelado","see":"assistir","assistir":"assistir","ler":"ler","know":"conheço","conheco":"conheço","dropped":"dropado","dropado":"dropado","lendo":"lendo"}
                     if resto_comando in status_commands:
                         current_ctx.show_por_status(status_commands[resto_comando])
                         continue
